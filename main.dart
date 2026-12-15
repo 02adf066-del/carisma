@@ -1151,6 +1151,7 @@ Widget _bmwGaugePanel() {
               ],
             ),
           ),
+        )
         if (_showObdPanel)
   Positioned(
     left: 20,
