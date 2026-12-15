@@ -1185,7 +1185,6 @@ Widget _bmwGaugePanel() {
     ],
   ),
 ),
-                        ),
             ),
           ),
           // OBD Detay Paneli (araba resminin üzerinde şeffaf)
@@ -1256,11 +1255,10 @@ Widget _bmwGaugePanel() {
                 ),
               ),
             ),
-          ],
-        ),
-      },
-    );
-  }
+         ),
+       },
+     );
+   }
 
 Widget _obdDataItem(String label, String value) {
   return Container(
