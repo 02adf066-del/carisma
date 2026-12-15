@@ -43,7 +43,7 @@ jobs:
       - name: Paketleri Indir ve APK Derle
         run: |
           flutter pub get
-          flutter build apk --release
+          flutter build apk --release --stacktrace
 
       - name: APK Dosyasini Yayinla
         uses: actions/upload-artifact@v4
