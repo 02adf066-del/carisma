@@ -61,29 +61,21 @@ class _CarDashboardScreenState extends State<CarDashboardScreen>
   int _speed = 0, _rpm = 0, _temp = 0, _load = 0;
   double _stft = 0.0, _ltft = 0.0;
   String _volt = "0.0 V", _clock = "", _date = "";
-
-  // OBD detay verileri
-  int _manifold = 0, _throttle = 0, _intakeTemp = 0;
+  int _manifold = 0, _throttle = 0, _intakeTemp = 0, _fuelLevel = 0;
   double _maf = 0.0, _timingAdvance = 0.0;
-  int _fuelLevel = 0;
 
   String _buf = "", _lastCmd = "", _dtcBuf = "";
   Timer? _pollTimer, _reconnTimer, _clockTimer;
   int _pollIdx = 0, _pSpeed = 0, _pRpm = 0, _pTemp = 0, _pLoad = 0;
   double _pStft = 0.0, _pLtft = 0.0;
   String _pVolt = "0.0 V";
-  int _pManifold = 0, _pThrottle = 0, _pIntakeTemp = 0;
+  int _pManifold = 0, _pThrottle = 0, _pIntakeTemp = 0, _pFuelLevel = 0;
   double _pMaf = 0.0, _pTimingAdvance = 0.0;
-  int _pFuelLevel = 0;
   List<String> _dtcs = [];
-  bool _polling = false;
-  bool _dtcReading = false;
+  bool _polling = false, _dtcReading = false;
 
   String _customText = "MITSUBISHI CARISMA";
-  int _textStyleIdx = 0;
-  int _textColorIdx = 0;
-  int _teamIdx = 0;
-
+  int _textStyleIdx = 0, _textColorIdx = 0, _teamIdx = 0;
   String _carState = "closed";
   Color _carColorValue = Colors.transparent;
   Color _themeColorValue = const Color(0xFF66D9FF);
@@ -171,12 +163,10 @@ Future<void> _loadPrefs() async {
     _textStyleIdx = sp.getInt('text_style_idx') ?? 0;
     _textColorIdx = sp.getInt('text_color_idx') ?? 0;
     _teamIdx = (sp.getInt('team_idx') ?? 0) % _teams.length;
-    final carColorInt = sp.getInt('car_color_value') ?? 0;
-    if (carColorInt != 0) {
-      _carColorValue = Color(carColorInt);
-    }
-    final themeColorInt = sp.getInt('theme_color_value') ?? 0xFF66D9FF;
-    _themeColorValue = Color(themeColorInt);
+    final cc = sp.getInt('car_color_value') ?? 0;
+    if (cc != 0) _carColorValue = Color(cc);
+    final tc = sp.getInt('theme_color_value') ?? 0xFF66D9FF;
+    _themeColorValue = Color(tc);
   });
 }
 
@@ -407,8 +397,6 @@ void _decodeObd(String txt) {
   if (st != null) _pStft = ((st - 128) * 100.0) / 128.0;
   final lt = pid("07");
   if (lt != null) _pLtft = ((lt - 128) * 100.0) / 128.0;
-
-  // Yeni: OBD detay verileri
   final mp = pid("0B");
   if (mp != null) _pManifold = mp;
   final tp = pid("11");
@@ -560,8 +548,7 @@ void _editCustomText() {
               }
               Future.microtask(() => ctrl.dispose());
             },
-            child:
-                Text("Kaydet", style: TextStyle(color: _accentColor)),
+            child: Text("Kaydet", style: TextStyle(color: _accentColor)),
           ),
         ],
       ),
@@ -596,7 +583,6 @@ String _carAsset(String state) {
   }
 }
   
-// ================= RENK ÇARKI (HSV WHEEL) =================
 void _showColorWheelDialog({required bool isCarColor}) {
   Color currentColor = isCarColor ? _carColorValue : _themeColorValue;
   if (currentColor == Colors.transparent) {
@@ -605,6 +591,8 @@ void _showColorWheelDialog({required bool isCarColor}) {
   double hue = HSVColor.fromColor(currentColor).hue;
   double sat = HSVColor.fromColor(currentColor).saturation;
   double val = HSVColor.fromColor(currentColor).value;
+
+  final oldColor = currentColor;
 
   showDialog(
     context: context,
@@ -641,7 +629,6 @@ void _showColorWheelDialog({required bool isCarColor}) {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                // Renk önizleme + renk çarkı
                 SizedBox(
                   width: 200,
                   height: 200,
@@ -653,11 +640,9 @@ void _showColorWheelDialog({required bool isCarColor}) {
                       final dy = local.dy - center.dy;
                       final dist = math.sqrt(dx * dx + dy * dy);
                       final maxR = 100.0;
-                      final newSat =
-                          (dist / maxR).clamp(0.0, 1.0);
+                      final newSat = (dist / maxR).clamp(0.0, 1.0);
                       final angle = math.atan2(dy, dx);
-                      final newHue =
-                          ((angle * 180 / math.pi) + 360) % 360;
+                      final newHue = ((angle * 180 / math.pi) + 360) % 360;
                       setDialogState(() {
                         hue = newHue;
                         sat = newSat;
@@ -670,7 +655,6 @@ void _showColorWheelDialog({required bool isCarColor}) {
                   ),
                 ),
                 const SizedBox(height: 12),
-                // Parlaklık slider
                 Row(
                   children: [
                     const Text("Parlaklık",
@@ -689,7 +673,6 @@ void _showColorWheelDialog({required bool isCarColor}) {
                     ),
                   ],
                 ),
-                // Seçili renk önizleme
                 Container(
                   width: 60,
                   height: 30,
@@ -704,17 +687,12 @@ void _showColorWheelDialog({required bool isCarColor}) {
           ),
           actions: [
             TextButton(
-              onPressed: () async {
-                // İptal: eski rengi geri yükle
-                final sp = await SharedPreferences.getInstance();
+              onPressed: () {
                 setState(() {
                   if (isCarColor) {
-                    final old = sp.getInt('car_color_value') ?? 0;
-                    _carColorValue =
-                        old != 0 ? Color(old) : Colors.transparent;
+                    _carColorValue = oldColor;
                   } else {
-                    final old = sp.getInt('theme_color_value') ?? 0xFF66D9FF;
-                    _themeColorValue = Color(old);
+                    _themeColorValue = oldColor;
                   }
                 });
                 Navigator.pop(ctx);
@@ -724,7 +702,6 @@ void _showColorWheelDialog({required bool isCarColor}) {
             ),
             TextButton(
               onPressed: () async {
-                // Orijinal / Varsayılan
                 final sp = await SharedPreferences.getInstance();
                 setState(() {
                   if (isCarColor) {
@@ -737,8 +714,7 @@ void _showColorWheelDialog({required bool isCarColor}) {
                 });
                 Navigator.pop(ctx);
               },
-              child: Text(
-                  isCarColor ? "Orijinal" : "Varsayılan",
+              child: Text(isCarColor ? "Orijinal" : "Varsayılan",
                   style: const TextStyle(color: Colors.orangeAccent)),
             ),
             TextButton(
@@ -747,10 +723,10 @@ void _showColorWheelDialog({required bool isCarColor}) {
                 setState(() {
                   if (isCarColor) {
                     _carColorValue = selectedColor;
-                    sp.setInt('car_color_value', selectedColor.toARGB32());
+                    sp.setInt('car_color_value', selectedColor.value);
                   } else {
                     _themeColorValue = selectedColor;
-                    sp.setInt('theme_color_value', selectedColor.toARGB32());
+                    sp.setInt('theme_color_value', selectedColor.value);
                   }
                 });
                 Navigator.pop(ctx);
@@ -764,8 +740,7 @@ void _showColorWheelDialog({required bool isCarColor}) {
     ),
   );
 }
-
-// ================= EKRAN KORUYUCU =================
+  
 Widget _screensaverView() {
   return GestureDetector(
     onTap: () {
@@ -797,10 +772,10 @@ Widget _screensaverView() {
                   child: Image.asset(
                     _screensaverAsset!,
                     fit: BoxFit.contain,
-                    errorBuilder: (_, __, ___) => const Icon(
+                    errorBuilder: (_, __, ___) => Icon(
                         Icons.flag,
                         size: 200,
-                        color: Color(0xFF66D9FF)),
+                        color: _accentColor),
                   ),
                 ),
               ),
@@ -832,8 +807,7 @@ Widget _screensaverView() {
     ),
   );
 }
-  
-// ================= ANA GÖSTERGE PANELİ =================
+
 Widget _bmwGaugePanel() {
   return LayoutBuilder(
     builder: (context, constraints) {
@@ -849,7 +823,6 @@ Widget _bmwGaugePanel() {
               ),
             ),
           ),
-          // Sol: Hız
           Positioned(
             left: 0,
             top: 0,
@@ -881,7 +854,6 @@ Widget _bmwGaugePanel() {
               ],
             ),
           ),
-          // Sağ: RPM
           Positioned(
             right: 0,
             top: 0,
@@ -910,81 +882,80 @@ Widget _bmwGaugePanel() {
               ],
             ),
           ),
-          // Orta kısım
           Positioned.fill(
-            child: Column(
-              children: [
-                const SizedBox(height: 8),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(
-                      _obdOk ? Icons.link : Icons.link_off,
-                      size: 14,
-                      color: _obdOk
-                          ? Colors.greenAccent
-                          : (_connecting
-                              ? Colors.amberAccent
-                              : Colors.redAccent),
-                    ),
-                    const SizedBox(width: 6),
-                    Text(_clock,
-                        style: const TextStyle(
-                            fontSize: 34,
-                            fontWeight: FontWeight.w900,
-                            color: Colors.white,
-                            height: 1.0)),
-                  ],
-                ),
-                Text(_date,
-                    style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                        color: _accentColor)),
-                const SizedBox(height: 4),
-                GestureDetector(
-                  onTap: _editCustomText,
-                  child: Text(_customText,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: _getCustomTextStyle()),
-                ),
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 2),
-                    child: GestureDetector(
-                      onTap: () {
-                        setState(() {
-                          const states = ["closed", "door", "door2", "hood", "trunk"];
-                          final idx = states.indexOf(_carState);
-                          _carState = states[(idx + 1) % states.length];
-                        });
-                      },
-                      onDoubleTap: () {
-                        setState(() => _carState = "closed");
-                      },
-                      child: AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 400),
-                        child: Image.asset(
-                          _carAsset(_carState),
-                          key: ValueKey(_carState),
-                          width: 280,
-                          height: 180,
-                          fit: BoxFit.contain,
-                          color: _carColorValue == Colors.transparent
-                              ? null
-                              : _carColorValue,
-                          colorBlendMode: BlendMode.srcATop,
-                          errorBuilder: (_, __, ___) => Icon(
-                              Icons.directions_car,
-                              size: 80,
-                              color: _accentColor),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                      GestureDetector(
+  child: Column(
+    children: [
+      const SizedBox(height: 8),
+      Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(
+            _obdOk ? Icons.link : Icons.link_off,
+            size: 14,
+            color: _obdOk
+                ? Colors.greenAccent
+                : (_connecting
+                    ? Colors.amberAccent
+                    : Colors.redAccent),
+          ),
+          const SizedBox(width: 6),
+          Text(_clock,
+              style: const TextStyle(
+                  fontSize: 34,
+                  fontWeight: FontWeight.w900,
+                  color: Colors.white,
+                  height: 1.0)),
+        ],
+      ),
+      Text(_date,
+          style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.bold,
+              color: _accentColor)),
+      const SizedBox(height: 4),
+      GestureDetector(
+        onTap: _editCustomText,
+        child: Text(_customText,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: _getCustomTextStyle()),
+      ),
+      Expanded(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: GestureDetector(
+            onTap: () {
+              setState(() {
+                const states = ["closed", "door", "door2", "hood", "trunk"];
+                final idx = states.indexOf(_carState);
+                _carState = states[(idx + 1) % states.length];
+              });
+            },
+            onDoubleTap: () {
+              setState(() => _carState = "closed");
+            },
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 400),
+              child: Image.asset(
+                _carAsset(_carState),
+                key: ValueKey(_carState),
+                width: 280,
+                height: 180,
+                fit: BoxFit.contain,
+                color: _carColorValue == Colors.transparent
+                    ? null
+                    : _carColorValue,
+                colorBlendMode: BlendMode.srcATop,
+                errorBuilder: (_, __, ___) => Icon(
+                    Icons.directions_car,
+                    size: 80,
+                    color: _accentColor),
+              ),
+            ),
+          ),
+        ),
+      ),
+      GestureDetector(
         onTap: _showSongsModal,
         child: Container(
           padding: const EdgeInsets.symmetric(
@@ -1040,380 +1011,330 @@ Widget _bmwGaugePanel() {
           ),
         ),
       ),
-      const SizedBox(height: 4),
-      Padding(
-        padding: const EdgeInsets.only(bottom: 6),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-          children: [
-            // Türk bayrağı — tıkla: ekran koruyucu
-            GestureDetector(
-              onTap: () {
-                setState(() =>
-                    _screensaverAsset = 'assets/tr_flag.png');
-              },
-              child: AnimatedBuilder(
-                animation: _waveAnim,
-                builder: (context, child) {
-                  final wave =
-                      math.sin(_waveAnim.value * math.pi * 2);
-                  return Transform(
-                    alignment: Alignment.center,
-                    transform: Matrix4.identity()
-                      ..setEntry(3, 2, 0.0015)
-                      ..rotateZ(wave * 0.06)
-                      ..scale(1.0 + wave * 0.05),
-                    child: child,
-                  );
-                },
-                child: const CircleAvatar(
-                  radius: 30,
-                  backgroundColor: Colors.black,
-                  backgroundImage: AssetImage('assets/tr_flag.png'),
-                ),
-              ),
-            ),
-            IconButton(
-                visualDensity: VisualDensity.compact,
-                icon: Icon(Icons.navigation,
-                    color: _accentColor),
-                onPressed: () => InstalledApps.startApp(
-                    "com.google.android.apps.maps")),
-            IconButton(
-                visualDensity: VisualDensity.compact,
-                icon: Icon(
-                    _isPlaying
-                        ? Icons.pause
-                        : Icons.play_arrow,
-                    color: Colors.white),
-                onPressed: () => _isPlaying
-                    ? _audio.pause()
-                    : (_trackIndex < 0
-                        ? _playTrack(0)
-                        : _audio.play())),
-            IconButton(
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.queue_music,
-                    color: Colors.white),
-                onPressed: _showSongsModal),
-            IconButton(
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.bluetooth_audio,
-                    color: Colors.lightBlueAccent),
-                onPressed: _openBtAudio),
-            IconButton(
-                visualDensity: VisualDensity.compact,
-                icon: Icon(Icons.build_circle,
-                    color: _dtcs.isEmpty
-                        ? Colors.white54
-                        : Colors.redAccent),
-                onPressed: _showDtcModal),
-            // OBD Detay butonu
-            IconButton(
-                visualDensity: VisualDensity.compact,
-                icon: Icon(Icons.analytics,
-                    color: _showObdPanel
-                        ? _accentColor
-                        : Colors.white70),
-                onPressed: () {
-                  setState(() => _showObdPanel = !_showObdPanel);
-                }),
-            // Araba renk çarkı butonu
-            IconButton(
-                visualDensity: VisualDensity.compact,
-                icon: Icon(Icons.directions_car,
-                    color: _carColorValue == Colors.transparent
-                        ? Colors.white70
-                        : _carColorValue),
-                onPressed: () =>
-                    _showColorWheelDialog(isCarColor: true)),
-            // Tema renk çarkı butonu
-            IconButton(
-                visualDensity: VisualDensity.compact,
-                icon: Icon(Icons.format_paint,
-                    color: _accentColor),
-                onPressed: () =>
-                    _showColorWheelDialog(isCarColor: false)),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF1F3A3E),
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(
-                    horizontal: 14, vertical: 4),
-                minimumSize: const Size(0, 32),
-              ),
-              onPressed: _showAppsModal,
-              child: const Text("MENÜ"),
-            ),
-            // Takım logosu — tıkla: ekran koruyucu, uzun bas: takım değiştir
-            GestureDetector(
-              onTap: () {
-                setState(() => _screensaverAsset =
-                    _teams[_teamIdx]['asset']);
-              },
-              onLongPress: () async {
-                setState(() =>
-                    _teamIdx = (_teamIdx + 1) % _teams.length);
-                (await SharedPreferences.getInstance())
-                    .setInt('team_idx', _teamIdx);
-              },
-              child: AnimatedBuilder(
-                animation: _waveAnim,
-                builder: (context, child) {
-                  final wave = math.sin(
-                      _waveAnim.value * math.pi * 2 + 1.5);
-                  return Transform(
-                    alignment: Alignment.center,
-                    transform: Matrix4.identity()
-                      ..setEntry(3, 2, 0.0015)
-                      ..rotateZ(wave * 0.05)
-                      ..scale(1.0 + wave * 0.05),
-                    child: child,
-                  );
-                },
-                child: CircleAvatar(
-                  radius: 30,
-                  backgroundColor: Colors.black,
-                  backgroundImage:
-                      AssetImage(_teams[_teamIdx]['asset']),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    ],
-  ),
-),
-            ),
-          ),
-          // OBD Detay Paneli (araba resminin üzerinde şeffaf)
-          if (_showObdPanel)
-            Positioned(
-              left: 20,
-              right: 20,
-              top: 70,
-              bottom: 90,
-              child: GestureDetector(
-                onTap: () => setState(() => _showObdPanel = false),
-                child: Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.85),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: _accentColor.withValues(alpha: 0.5), width: 1.5),
-                  ),
-                  child: Column(
+                      const SizedBox(height: 4),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                     children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Row(
-                            children: [
-                              Icon(Icons.analytics, color: _accentColor, size: 16),
-                              const SizedBox(width: 6),
-                              Text("OBD Verileri",
-                                  style: TextStyle(
-                                      color: _accentColor,
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.bold)),
-                            ],
+                      GestureDetector(
+                        onTap: () {
+                          setState(() =>
+                              _screensaverAsset = 'assets/tr_flag.png');
+                        },
+                        child: AnimatedBuilder(
+                          animation: _waveAnim,
+                          builder: (context, child) {
+                            final wave =
+                                math.sin(_waveAnim.value * math.pi * 2);
+                            return Transform(
+                              alignment: Alignment.center,
+                              transform: Matrix4.identity()
+                                ..setEntry(3, 2, 0.0015)
+                                ..rotateZ(wave * 0.06)
+                                ..scale(1.0 + wave * 0.05),
+                              child: child,
+                            );
+                          },
+                          child: const CircleAvatar(
+                            radius: 30,
+                            backgroundColor: Colors.black,
+                            backgroundImage: AssetImage('assets/tr_flag.png'),
                           ),
-                          GestureDetector(
-                            onTap: () => setState(() => _showObdPanel = false),
-                            child: const Icon(Icons.close,
-                                color: Colors.white70, size: 18),
-                          ),
-                        ],
+                        ),
                       ),
-                      const Divider(color: Colors.white24, height: 12),
-                      Expanded(
-                        child: SingleChildScrollView(
-                          child: Wrap(
-                            spacing: 12,
-                            runSpacing: 6,
-                            children: [
-                              _obdDataItem("Motor Yükü", "%$_load"),
-                              _obdDataItem("Soğutma", "$_temp°C"),
-                              _obdDataItem("STFT", "${_stft.toStringAsFixed(1)}%"),
-                              _obdDataItem("LTFT", "${_ltft.toStringAsFixed(1)}%"),
-                              _obdDataItem("Emme Manifold", "$_manifold kPa"),
-                              _obdDataItem("Motor Devri", "$_rpm rpm"),
-                              _obdDataItem("Araç Hızı", "$_speed km/h"),
-                              _obdDataItem("Ateşleme Avansı", "${_timingAdvance.toStringAsFixed(1)}°"),
-                              _obdDataItem("Emme Hava", "$_intakeTemp°C"),
-                              _obdDataItem("MAF", "${_maf.toStringAsFixed(1)} g/s"),
-                              _obdDataItem("Gaz Kelebeği", "%$_throttle"),
-                              _obdDataItem("Yakıt Seviyesi", "%$_fuelLevel"),
-                              _obdDataItem("Kontrol Voltajı", _volt),
-                            ],
+                      IconButton(
+                          visualDensity: VisualDensity.compact,
+                          icon: Icon(Icons.navigation,
+                              color: _accentColor),
+                          onPressed: () => InstalledApps.startApp(
+                              "com.google.android.apps.maps")),
+                      IconButton(
+                          visualDensity: VisualDensity.compact,
+                          icon: Icon(
+                              _isPlaying
+                                  ? Icons.pause
+                                  : Icons.play_arrow,
+                              color: Colors.white),
+                          onPressed: () => _isPlaying
+                              ? _audio.pause()
+                              : (_trackIndex < 0
+                                  ? _playTrack(0)
+                                  : _audio.play())),
+                      IconButton(
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(Icons.queue_music,
+                              color: Colors.white),
+                          onPressed: _showSongsModal),
+                      IconButton(
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(Icons.bluetooth_audio,
+                              color: Colors.lightBlueAccent),
+                          onPressed: _openBtAudio),
+                      IconButton(
+                          visualDensity: VisualDensity.compact,
+                          icon: Icon(Icons.build_circle,
+                              color: _dtcs.isEmpty
+                                  ? Colors.white54
+                                  : Colors.redAccent),
+                          onPressed: _showDtcModal),
+                      IconButton(
+                          visualDensity: VisualDensity.compact,
+                          icon: Icon(Icons.analytics,
+                              color: _showObdPanel
+                                  ? _accentColor
+                                  : Colors.white70),
+                          onPressed: () {
+                            setState(() => _showObdPanel = !_showObdPanel);
+                          }),
+                      IconButton(
+                          visualDensity: VisualDensity.compact,
+                          icon: Icon(Icons.directions_car,
+                              color: _carColorValue == Colors.transparent
+                                  ? Colors.white70
+                                  : _carColorValue),
+                          onPressed: () =>
+                              _showColorWheelDialog(isCarColor: true)),
+                      IconButton(
+                          visualDensity: VisualDensity.compact,
+                          icon: Icon(Icons.format_paint,
+                              color: _accentColor),
+                          onPressed: () =>
+                              _showColorWheelDialog(isCarColor: false)),
+                      ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF1F3A3E),
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 4),
+                          minimumSize: const Size(0, 32),
+                        ),
+                        onPressed: _showAppsModal,
+                        child: const Text("MENÜ"),
+                      ),
+                      GestureDetector(
+                        onTap: () {
+                          setState(() => _screensaverAsset =
+                              _teams[_teamIdx]['asset']);
+                        },
+                        onLongPress: () async {
+                          setState(() =>
+                              _teamIdx = (_teamIdx + 1) % _teams.length);
+                          (await SharedPreferences.getInstance())
+                              .setInt('team_idx', _teamIdx);
+                        },
+                        child: AnimatedBuilder(
+                          animation: _waveAnim,
+                          builder: (context, child) {
+                            final wave = math.sin(
+                                _waveAnim.value * math.pi * 2 + 1.5);
+                            return Transform(
+                              alignment: Alignment.center,
+                              transform: Matrix4.identity()
+                                ..setEntry(3, 2, 0.0015)
+                                ..rotateZ(wave * 0.05)
+                                ..scale(1.0 + wave * 0.05),
+                              child: child,
+                            );
+                          },
+                          child: CircleAvatar(
+                            radius: 30,
+                            backgroundColor: Colors.black,
+                            backgroundImage:
+                                AssetImage(_teams[_teamIdx]['asset']),
                           ),
                         ),
                       ),
                     ],
                   ),
                 ),
+              ],
+            ),
+          ),
+        if (_showObdPanel)
+  Positioned(
+    left: 20,
+    right: 20,
+    top: 70,
+    bottom: 90,
+    child: GestureDetector(
+      onTap: () => setState(() => _showObdPanel = false),
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.85),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+              color: _accentColor.withValues(alpha: 0.5),
+              width: 1.5),
+        ),
+        child: Column(
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.analytics,
+                        color: _accentColor, size: 16),
+                    const SizedBox(width: 6),
+                    Text("OBD Verileri",
+                        style: TextStyle(
+                            color: _accentColor,
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold)),
+                  ],
+                ),
+                GestureDetector(
+                  onTap: () =>
+                      setState(() => _showObdPanel = false),
+                  child: const Icon(Icons.close,
+                      color: Colors.white70, size: 18),
+                ),
+              ],
+            ),
+            const Divider(color: Colors.white24, height: 12),
+            Expanded(
+              child: SingleChildScrollView(
+                child: Wrap(
+                  spacing: 12,
+                  runSpacing: 6,
+                  children: [
+                    _obdDataItem("Motor Yükü", "%$_load"),
+                    _obdDataItem("Soğutma", "$_temp°C"),
+                    _obdDataItem("STFT", "${_stft.toStringAsFixed(1)}%"),
+                    _obdDataItem("LTFT", "${_ltft.toStringAsFixed(1)}%"),
+                    _obdDataItem("Emme Manifold", "$_manifold kPa"),
+                    _obdDataItem("Motor Devri", "$_rpm rpm"),
+                    _obdDataItem("Araç Hızı", "$_speed km/h"),
+                    _obdDataItem("Ateşleme Avansı", "${_timingAdvance.toStringAsFixed(1)}°"),
+                    _obdDataItem("Emme Hava", "$_intakeTemp°C"),
+                    _obdDataItem("MAF", "${_maf.toStringAsFixed(1)} g/s"),
+                    _obdDataItem("Gaz Kelebeği", "%$_throttle"),
+                    _obdDataItem("Yakıt Seviyesi", "%$_fuelLevel"),
+                    _obdDataItem("Kontrol Voltajı", _volt),
+                  ],
+                ),
               ),
             ),
           ],
-        );
-      );
-    }
-Widget _obdDataItem(String label, String value) {
-  return Container(
-    width: 150,
-    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-    decoration: BoxDecoration(
-      color: Colors.white.withValues(alpha: 0.08),
-      borderRadius: BorderRadius.circular(6),
+        ),
+      ),
     ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(label,
-            style: const TextStyle(color: Colors.white54, fontSize: 9)),
-        Text(value,
-            style: const TextStyle(
-                color: Colors.white,
-                fontSize: 12,
-                fontWeight: FontWeight.bold)),
-      ],
+  ],
+      );
+    },
+  );
+ }
+          
+void _showSongsModal() {
+  showModalBottomSheet(
+    context: context,
+    backgroundColor: Colors.black,
+    builder: (_) => ListView.builder(
+      itemCount: _tracks.length,
+      itemBuilder: (_, idx) => ListTile(
+        title: Text(_tracks[idx].path.split('/').last,
+            style: TextStyle(
+                color: idx == _trackIndex
+                    ? _accentColor
+                    : Colors.white)),
+        trailing: idx == _trackIndex
+            ? Icon(Icons.volume_up, color: _accentColor)
+            : null,
+        onTap: () {
+          _playTrack(idx);
+          Navigator.pop(context);
+        },
+      ),
     ),
   );
 }
-  
-  void _showSongsModal() {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.black,
-      builder: (_) => ListView.builder(
-        itemCount: _tracks.length,
-        itemBuilder: (_, idx) => ListTile(
-          title: Text(_tracks[idx].path.split('/').last,
-              style: TextStyle(
-                  color: idx == _trackIndex
-                      ? _accentColor
-                      : Colors.white)),
-          trailing: idx == _trackIndex
-              ? Icon(Icons.volume_up, color: _accentColor)
-              : null,
-          onTap: () {
-            _playTrack(idx);
-            Navigator.pop(context);
-          },
-        ),
-      ),
-    );
-  }
 
-  void _showDtcModal() {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.black,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) => Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-              Text("Arıza Kodları (DTC)",
-                  style: TextStyle(
-                      color: _accentColor,
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold)),
-              Row(children: [
-                TextButton(
-                  onPressed: () async {
-                    await _readDtcs();
-                    setModalState(() {});
-                    if (mounted) setState(() {});
-                  },
-                  child: const Text("Oku"),
-                ),
-                TextButton(
-                  onPressed: () async {
-                    await _writeObd("04");
-                    await Future.delayed(const Duration(milliseconds: 500));
-                    if (mounted) setState(() => _dtcs = []);
-                    setModalState(() {});
-                  },
-                  child: const Text("Temizle",
-                      style: TextStyle(color: Colors.redAccent)),
-                ),
-              ]),
-            ]),
-            const Divider(color: Colors.white24),
-            _dtcs.isEmpty
-                ? const Padding(
-                    padding: EdgeInsets.all(24),
-                    child: Text("Arıza kodu yok",
-                        style: TextStyle(color: Colors.white54)),
-                  )
-                : Column(
-                    children: _dtcs
-                        .map((d) => ListTile(
-                              dense: true,
-                              leading: const Icon(Icons.error_outline,
-                                  color: Colors.redAccent),
-                              title: Text(d,
-                                  style: const TextStyle(
-                                      color: Colors.white,
-                                      fontWeight: FontWeight.bold)),
-                            ))
-                        .toList(),
-                  ),
-          ]),
-        ),
-      ),
-    );
-  }
-
-  void _showAppsModal() {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.black,
-      builder: (ctx) => FutureBuilder(
-        future: InstalledApps.getInstalledApps(true, false),
-        builder: (_, snap) => !snap.hasData
-            ? const Center(child: CircularProgressIndicator())
-            : ListView(
-                children: snap.data!
-                    .map((app) => ListTile(
-                          title: Text(app.name),
-                          onTap: () {
-                            InstalledApps.startApp(app.packageName);
-                            Navigator.pop(ctx);
-                          },
-                        ))
-                    .toList(),
+void _showDtcModal() {
+  showModalBottomSheet(
+    context: context,
+    backgroundColor: Colors.black,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setModalState) => Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+            Text("Arıza Kodları (DTC)",
+                style: TextStyle(
+                    color: _accentColor,
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold)),
+            Row(children: [
+              TextButton(
+                onPressed: () async {
+                  await _readDtcs();
+                  setModalState(() {});
+                  if (mounted) setState(() {});
+                },
+                child: const Text("Oku"),
               ),
+              TextButton(
+                onPressed: () async {
+                  await _writeObd("04");
+                  await Future.delayed(const Duration(milliseconds: 500));
+                  if (mounted) setState(() => _dtcs = []);
+                  setModalState(() {});
+                },
+                child: const Text("Temizle",
+                    style: TextStyle(color: Colors.redAccent)),
+              ),
+            ]),
+          ]),
+          const Divider(color: Colors.white24),
+          _dtcs.isEmpty
+              ? const Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Text("Arıza kodu yok",
+                      style: TextStyle(color: Colors.white54)),
+                )
+              : Column(
+                  children: _dtcs
+                      .map((d) => ListTile(
+                            dense: true,
+                            leading: const Icon(Icons.error_outline,
+                                color: Colors.redAccent),
+                            title: Text(d,
+                                style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.bold)),
+                          ))
+                      .toList(),
+                ),
+        ]),
       ),
-    );
-  }
+    ),
+  );
+}
 
-  // Tuş testi (bilinmeyen medya tuşlarını görmek için)
-  void _showKeyTest() {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: Colors.black,
-        title: Text("Tuş Testi",
-            style: TextStyle(color: _accentColor, fontSize: 16)),
-        content: const Text(
-          "Sağ knop'a bas / çevir. Ekranda tuş kodu görünecek.\n\n"
-          "Kodları bana bildir, uygulamaya ekleyeyim.",
-          style: TextStyle(color: Colors.white70, fontSize: 12),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text("Kapat", style: TextStyle(color: _accentColor)),
-          ),
-        ],
-      ),
-    );
-  }
-
+void _showAppsModal() {
+  showModalBottomSheet(
+    context: context,
+    backgroundColor: Colors.black,
+    builder: (ctx) => FutureBuilder(
+      future: InstalledApps.getInstalledApps(true, false),
+      builder: (_, snap) => !snap.hasData
+          ? const Center(child: CircularProgressIndicator())
+          : ListView(
+              children: snap.data!
+                  .map((app) => ListTile(
+                        title: Text(app.name),
+                        onTap: () {
+                          InstalledApps.startApp(app.packageName);
+                          Navigator.pop(ctx);
+                        },
+                      ))
+                  .toList(),
+            ),
+    ),
+  );
+}
+          
   @override
   Widget build(BuildContext context) {
     return Focus(
@@ -1452,7 +1373,6 @@ Widget _obdDataItem(String label, String value) {
               : Stack(
                   children: [
                     _bmwGaugePanel(),
-                    // Düşük yakıt / motor arızası uyarısı
                     if (_dtcs.isNotEmpty || (_fuelLevel > 0 && _fuelLevel < 15))
                       Positioned(
                         top: 8,
@@ -1484,8 +1404,8 @@ Widget _obdDataItem(String label, String value) {
       ),
     );
   }
-}
-
+          }
+          
 class _CapsulePainter extends CustomPainter {
   final double speedRatio;
   final double rpmRatio;
@@ -1669,7 +1589,7 @@ class _CapsulePainter extends CustomPainter {
       old.rpmRatio != rpmRatio ||
       old.accentColor != accentColor;
 }
-
+          
 class _ColorWheelPainter extends CustomPainter {
   final double hue;
 
@@ -1680,7 +1600,6 @@ class _ColorWheelPainter extends CustomPainter {
     final center = Offset(size.width / 2, size.height / 2);
     final radius = math.min(size.width, size.height) / 2;
 
-    // Renk çarkı (hue + saturation)
     for (double r = radius; r > 0; r -= 1) {
       final sweepPaint = Paint()
         ..style = PaintingStyle.stroke
@@ -1700,7 +1619,6 @@ class _ColorWheelPainter extends CustomPainter {
       }
     }
 
-    // Seçili hue için gösterge halkası
     final indicatorAngle = hue * math.pi / 180;
     final indicatorPos = Offset(
       center.dx + radius * 0.75 * math.cos(indicatorAngle),
@@ -1727,3 +1645,4 @@ class _ColorWheelPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _ColorWheelPainter old) => old.hue != hue;
 }
+          
