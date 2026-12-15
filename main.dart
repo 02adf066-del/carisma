@@ -1256,10 +1256,9 @@ Widget _bmwGaugePanel() {
               ),
             ),
           ],
-        ),
-      },
-    );
-}
+        );
+      );
+    }
 Widget _obdDataItem(String label, String value) {
   return Container(
     width: 150,
