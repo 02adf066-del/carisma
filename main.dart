@@ -62,11 +62,19 @@ class _CarDashboardScreenState extends State<CarDashboardScreen>
   double _stft = 0.0, _ltft = 0.0;
   String _volt = "0.0 V", _clock = "", _date = "";
 
+  // OBD detay verileri
+  int _manifold = 0, _throttle = 0, _intakeTemp = 0;
+  double _maf = 0.0, _timingAdvance = 0.0;
+  int _fuelLevel = 0;
+
   String _buf = "", _lastCmd = "", _dtcBuf = "";
   Timer? _pollTimer, _reconnTimer, _clockTimer;
   int _pollIdx = 0, _pSpeed = 0, _pRpm = 0, _pTemp = 0, _pLoad = 0;
   double _pStft = 0.0, _pLtft = 0.0;
   String _pVolt = "0.0 V";
+  int _pManifold = 0, _pThrottle = 0, _pIntakeTemp = 0;
+  double _pMaf = 0.0, _pTimingAdvance = 0.0;
+  int _pFuelLevel = 0;
   List<String> _dtcs = [];
   bool _polling = false;
   bool _dtcReading = false;
@@ -77,48 +85,27 @@ class _CarDashboardScreenState extends State<CarDashboardScreen>
   int _teamIdx = 0;
 
   String _carState = "closed";
-  int _carColorIdx = 0;
-  int _themeColorIdx = 0;
+  Color _carColorValue = Colors.transparent;
+  Color _themeColorValue = const Color(0xFF66D9FF);
+  bool _showObdPanel = false;
+  String? _screensaverAsset;
+
   late AnimationController _carAnim;
   late AnimationController _waveCtrl;
+  late AnimationController _saverCtrl;
   late Animation<double> _waveAnim;
+  late Animation<double> _saverAnim;
 
   static const Color _softLineColor = Color(0xFF335566);
-
-  static const List<Map<String, dynamic>> _carColorList = [
-    {'name': 'Orijinal', 'color': Colors.transparent},
-    {'name': 'Beyaz', 'color': Colors.white},
-    {'name': 'Siyah', 'color': Colors.black},
-    {'name': 'Kırmızı', 'color': Color(0xFFE53935)},
-    {'name': 'Mavi', 'color': Color(0xFF1E88E5)},
-    {'name': 'Yeşil', 'color': Color(0xFF43A047)},
-    {'name': 'Sarı', 'color': Color(0xFFFDD835)},
-    {'name': 'Turuncu', 'color': Color(0xFFFB8C00)},
-  ];
-
-  static const List<Map<String, dynamic>> _themeColorList = [
-    {'name': 'Buz Mavisi', 'color': Color(0xFF66D9FF)},
-    {'name': 'Beyaz', 'color': Colors.white},
-    {'name': 'Kırmızı', 'color': Color(0xFFFF5252)},
-    {'name': 'Yeşil', 'color': Color(0xFF69F0AE)},
-    {'name': 'Sarı', 'color': Color(0xFFFFD740)},
-    {'name': 'Mor', 'color': Color(0xFFB388FF)},
-    {'name': 'Pembe', 'color': Color(0xFFFF80AB)},
-    {'name': 'Turuncu', 'color': Color(0xFFFFAB40)},
-  ];
-
-  Color get _accentColor =>
-      _themeColorList[_themeColorIdx % _themeColorList.length]['color']
-          as Color;
-
-  Color get _carColor =>
-      _carColorList[_carColorIdx % _carColorList.length]['color'] as Color;
 
   final List<Map<String, dynamic>> _teams = [
     {'name': 'Beşiktaş', 'asset': 'assets/bjk_logo.png'},
     {'name': 'Galatasaray', 'asset': 'assets/gs_logi.png'},
     {'name': 'Fenerbahçe', 'asset': 'assets/fb_logo.png'},
   ];
+
+  Color get _accentColor => _themeColorValue;
+  Color get _carColor => _carColorValue;
   
 @override
 void initState() {
@@ -151,6 +138,12 @@ void initState() {
     vsync: this,
     duration: const Duration(seconds: 2),
   )..repeat();
+
+  _saverCtrl = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 3),
+  )..repeat(reverse: true);
+  _saverAnim = CurvedAnimation(parent: _saverCtrl, curve: Curves.easeInOut);
 }
 
 @override
@@ -164,6 +157,7 @@ void dispose() {
   _obdSub?.cancel();
   _waveCtrl.dispose();
   _carAnim.dispose();
+  _saverCtrl.dispose();
   _audio.dispose();
   _obd?.close().catchError((_) {});
   super.dispose();
@@ -177,8 +171,12 @@ Future<void> _loadPrefs() async {
     _textStyleIdx = sp.getInt('text_style_idx') ?? 0;
     _textColorIdx = sp.getInt('text_color_idx') ?? 0;
     _teamIdx = (sp.getInt('team_idx') ?? 0) % _teams.length;
-    _carColorIdx = sp.getInt('car_color_idx') ?? 0;
-    _themeColorIdx = sp.getInt('theme_color_idx') ?? 0;
+    final carColorInt = sp.getInt('car_color_value') ?? 0;
+    if (carColorInt != 0) {
+      _carColorValue = Color(carColorInt);
+    }
+    final themeColorInt = sp.getInt('theme_color_value') ?? 0xFF66D9FF;
+    _themeColorValue = Color(themeColorInt);
   });
 }
 
@@ -293,7 +291,10 @@ Future<void> _initObdLink() async {
     await _writeObd("0100");
     await Future.delayed(const Duration(milliseconds: 300));
 
-    const q = ["010D", "010C", "0105", "0104", "0106", "0107", "ATRV"];
+    const q = [
+      "010D", "010C", "0105", "0104", "0106", "0107",
+      "010B", "010E", "010F", "0110", "0111", "012F", "ATRV"
+    ];
     _pollTimer?.cancel();
     _pollTimer = Timer.periodic(const Duration(milliseconds: 350), (_) async {
       if (!_obdOk || _polling || _dtcReading) return;
@@ -309,6 +310,12 @@ Future<void> _initObdLink() async {
             _stft = _pStft;
             _ltft = _pLtft;
             _volt = _pVolt;
+            _manifold = _pManifold;
+            _throttle = _pThrottle;
+            _intakeTemp = _pIntakeTemp;
+            _maf = _pMaf;
+            _timingAdvance = _pTimingAdvance;
+            _fuelLevel = _pFuelLevel;
           });
         }
       } finally {
@@ -400,6 +407,20 @@ void _decodeObd(String txt) {
   if (st != null) _pStft = ((st - 128) * 100.0) / 128.0;
   final lt = pid("07");
   if (lt != null) _pLtft = ((lt - 128) * 100.0) / 128.0;
+
+  // Yeni: OBD detay verileri
+  final mp = pid("0B");
+  if (mp != null) _pManifold = mp;
+  final tp = pid("11");
+  if (tp != null) _pThrottle = (tp * 100) ~/ 255;
+  final it = pid("0F");
+  if (it != null) _pIntakeTemp = it - 40;
+  final m1 = pid("10", 0), m2 = pid("10", 1);
+  if (m1 != null && m2 != null) _pMaf = ((m1 * 256) + m2) / 100.0;
+  final ta = pid("0E");
+  if (ta != null) _pTimingAdvance = (ta / 2.0) - 64.0;
+  final fl = pid("2F");
+  if (fl != null) _pFuelLevel = (fl * 100) ~/ 255;
 }
 
 void _decodeDtcs(String raw) {
@@ -445,7 +466,7 @@ Future<void> _playTrack(int idx) async {
   await _audio.setFilePath(_tracks[_trackIndex].path);
   await _audio.play();
 }
-
+  
 TextStyle _getCustomTextStyle() {
   const colors = [
     Color(0xFF66D9FF),
@@ -484,7 +505,7 @@ TextStyle _getCustomTextStyle() {
           color: c);
   }
 }
-  
+
 void _editCustomText() {
   final ctrl = TextEditingController(text: _customText);
   showDialog(
@@ -540,7 +561,7 @@ void _editCustomText() {
               Future.microtask(() => ctrl.dispose());
             },
             child:
-                 Text("Kaydet", style: TextStyle(color: _accentColor)),
+                Text("Kaydet", style: TextStyle(color: _accentColor)),
           ),
         ],
       ),
@@ -574,114 +595,245 @@ String _carAsset(String state) {
       return 'assets/carisma.png';
   }
 }
+  
+// ================= RENK ÇARKI (HSV WHEEL) =================
+void _showColorWheelDialog({required bool isCarColor}) {
+  Color currentColor = isCarColor ? _carColorValue : _themeColorValue;
+  if (currentColor == Colors.transparent) {
+    currentColor = const Color(0xFF66D9FF);
+  }
+  double hue = HSVColor.fromColor(currentColor).hue;
+  double sat = HSVColor.fromColor(currentColor).saturation;
+  double val = HSVColor.fromColor(currentColor).value;
 
-void _showCarColorPicker() {
   showDialog(
     context: context,
-    builder: (ctx) => AlertDialog(
-      backgroundColor: Colors.black,
-      title: const Row(
-        children: [
-          Icon(Icons.directions_car, color: Colors.white70, size: 20),
-          SizedBox(width: 8),
-          Text("Araba Rengi Seç",
-              style: TextStyle(color: Colors.white, fontSize: 16)),
-        ],
-      ),
-      content: Wrap(
-        spacing: 12,
-        runSpacing: 12,
-        children: List.generate(_carColorList.length, (i) {
-          final selected = i == _carColorIdx;
-          final c = _carColorList[i]['color'] as Color;
-          final isOriginal = i == 0;
-          return GestureDetector(
-            onTap: () async {
-              setState(() => _carColorIdx = i);
-              final sp = await SharedPreferences.getInstance();
-              await sp.setInt('car_color_idx', i);
-              Navigator.pop(ctx);
-            },
-            child: Container(
-              width: 50,
-              height: 50,
-              decoration: BoxDecoration(
-                color: isOriginal ? Colors.grey[800] : c,
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: selected ? _accentColor : Colors.white24,
-                  width: selected ? 3 : 1.5,
-                ),
+    barrierDismissible: false,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setDialogState) {
+        final selectedColor = HSVColor.fromAHSV(1.0, hue, sat, val).toColor();
+
+        void applyPreview() {
+          setState(() {
+            if (isCarColor) {
+              _carColorValue = selectedColor;
+            } else {
+              _themeColorValue = selectedColor;
+            }
+          });
+        }
+
+        return AlertDialog(
+          backgroundColor: Colors.black,
+          title: Row(
+            children: [
+              Icon(isCarColor ? Icons.directions_car : Icons.format_paint,
+                  color: selectedColor, size: 20),
+              const SizedBox(width: 8),
+              Text(
+                isCarColor ? "Araba Rengi" : "Tema Rengi",
+                style: const TextStyle(color: Colors.white, fontSize: 16),
               ),
-              child: isOriginal
-                  ? const Icon(Icons.restore, color: Colors.white70, size: 22)
-                  : selected
-                      ? Icon(Icons.check,
-                          color: c == Colors.white || c == Color(0xFFFDD835)
-                              ? Colors.black
-                              : Colors.white,
-                          size: 22)
-                      : null,
+            ],
+          ),
+          content: SizedBox(
+            width: 260,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // Renk önizleme + renk çarkı
+                SizedBox(
+                  width: 200,
+                  height: 200,
+                  child: GestureDetector(
+                    onPanUpdate: (d) {
+                      final local = d.localPosition;
+                      final center = const Offset(100, 100);
+                      final dx = local.dx - center.dx;
+                      final dy = local.dy - center.dy;
+                      final dist = math.sqrt(dx * dx + dy * dy);
+                      final maxR = 100.0;
+                      final newSat =
+                          (dist / maxR).clamp(0.0, 1.0);
+                      final angle = math.atan2(dy, dx);
+                      final newHue =
+                          ((angle * 180 / math.pi) + 360) % 360;
+                      setDialogState(() {
+                        hue = newHue;
+                        sat = newSat;
+                      });
+                      applyPreview();
+                    },
+                    child: CustomPaint(
+                      painter: _ColorWheelPainter(hue: hue),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                // Parlaklık slider
+                Row(
+                  children: [
+                    const Text("Parlaklık",
+                        style: TextStyle(color: Colors.white70, fontSize: 11)),
+                    Expanded(
+                      child: Slider(
+                        value: val,
+                        min: 0.0,
+                        max: 1.0,
+                        activeColor: selectedColor,
+                        onChanged: (v) {
+                          setDialogState(() => val = v);
+                          applyPreview();
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+                // Seçili renk önizleme
+                Container(
+                  width: 60,
+                  height: 30,
+                  decoration: BoxDecoration(
+                    color: selectedColor,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: Colors.white54, width: 2),
+                  ),
+                ),
+              ],
             ),
-          );
-        }),
-      ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () async {
+                // İptal: eski rengi geri yükle
+                final sp = await SharedPreferences.getInstance();
+                setState(() {
+                  if (isCarColor) {
+                    final old = sp.getInt('car_color_value') ?? 0;
+                    _carColorValue =
+                        old != 0 ? Color(old) : Colors.transparent;
+                  } else {
+                    final old = sp.getInt('theme_color_value') ?? 0xFF66D9FF;
+                    _themeColorValue = Color(old);
+                  }
+                });
+                Navigator.pop(ctx);
+              },
+              child: const Text("İptal",
+                  style: TextStyle(color: Colors.white54)),
+            ),
+            TextButton(
+              onPressed: () async {
+                // Orijinal / Varsayılan
+                final sp = await SharedPreferences.getInstance();
+                setState(() {
+                  if (isCarColor) {
+                    _carColorValue = Colors.transparent;
+                    sp.setInt('car_color_value', 0);
+                  } else {
+                    _themeColorValue = const Color(0xFF66D9FF);
+                    sp.setInt('theme_color_value', 0xFF66D9FF);
+                  }
+                });
+                Navigator.pop(ctx);
+              },
+              child: Text(
+                  isCarColor ? "Orijinal" : "Varsayılan",
+                  style: const TextStyle(color: Colors.orangeAccent)),
+            ),
+            TextButton(
+              onPressed: () async {
+                final sp = await SharedPreferences.getInstance();
+                setState(() {
+                  if (isCarColor) {
+                    _carColorValue = selectedColor;
+                    sp.setInt('car_color_value', selectedColor.toARGB32());
+                  } else {
+                    _themeColorValue = selectedColor;
+                    sp.setInt('theme_color_value', selectedColor.toARGB32());
+                  }
+                });
+                Navigator.pop(ctx);
+              },
+              child: Text("Uygula",
+                  style: TextStyle(color: _accentColor, fontWeight: FontWeight.bold)),
+            ),
+          ],
+        );
+      },
     ),
   );
 }
 
-void _showThemeColorPicker() {
-  showDialog(
-    context: context,
-    builder: (ctx) => AlertDialog(
-      backgroundColor: Colors.black,
-      title: const Row(
+// ================= EKRAN KORUYUCU =================
+Widget _screensaverView() {
+  return GestureDetector(
+    onTap: () {
+      setState(() => _screensaverAsset = null);
+    },
+    behavior: HitTestBehavior.opaque,
+    child: Container(
+      color: Colors.black,
+      child: Stack(
         children: [
-          Icon(Icons.format_paint, color: Colors.white70, size: 20),
-          SizedBox(width: 8),
-          Text("Tema Rengi Seç",
-              style: TextStyle(color: Colors.white, fontSize: 16)),
-        ],
-      ),
-      content: Wrap(
-        spacing: 12,
-        runSpacing: 12,
-        children: List.generate(_themeColorList.length, (i) {
-          final selected = i == _themeColorIdx;
-          final c = _themeColorList[i]['color'] as Color;
-          return GestureDetector(
-            onTap: () async {
-              setState(() => _themeColorIdx = i);
-              final sp = await SharedPreferences.getInstance();
-              await sp.setInt('theme_color_idx', i);
-              Navigator.pop(ctx);
-            },
-            child: Container(
-              width: 50,
-              height: 50,
-              decoration: BoxDecoration(
-                color: c,
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: selected ? Colors.white : Colors.white24,
-                  width: selected ? 3 : 1.5,
+          Center(
+            child: AnimatedBuilder(
+              animation: _saverAnim,
+              builder: (context, child) {
+                final wave = math.sin(_saverAnim.value * math.pi * 2);
+                return Transform(
+                  alignment: Alignment.center,
+                  transform: Matrix4.identity()
+                    ..setEntry(3, 2, 0.002)
+                    ..rotateZ(wave * 0.04)
+                    ..scale(1.0 + wave * 0.04),
+                  child: child,
+                );
+              },
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: 60),
+                child: Opacity(
+                  opacity: 0.85,
+                  child: Image.asset(
+                    _screensaverAsset!,
+                    fit: BoxFit.contain,
+                    errorBuilder: (_, __, ___) => const Icon(
+                        Icons.flag,
+                        size: 200,
+                        color: Color(0xFF66D9FF)),
+                  ),
                 ),
               ),
-              child: selected
-                  ? Icon(Icons.check,
-                      color: c == Colors.white || c == Color(0xFFFFD740)
-                          ? Colors.black
-                          : Colors.white,
-                      size: 22)
-                  : null,
             ),
-          );
-        }),
+          ),
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 30,
+            child: Column(
+              children: [
+                Text(_clock,
+                    style: const TextStyle(
+                        fontSize: 56,
+                        fontWeight: FontWeight.w900,
+                        color: Colors.white,
+                        height: 1.0)),
+                const SizedBox(height: 6),
+                Text(_date,
+                    style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        color: _accentColor)),
+              ],
+            ),
+          ),
+        ],
       ),
     ),
   );
 }
-
+  
+// ================= ANA GÖSTERGE PANELİ =================
 Widget _bmwGaugePanel() {
   return LayoutBuilder(
     builder: (context, constraints) {
@@ -697,316 +849,440 @@ Widget _bmwGaugePanel() {
               ),
             ),
           ),
+          // Sol: Hız
           Positioned(
-  left: 0,
-  top: 0,
-  bottom: 0,
-  width: constraints.maxWidth * 0.32,
-  child: Column(
-    mainAxisAlignment: MainAxisAlignment.center,
-    children: [
-      Text("$_speed",
-          style: const TextStyle(
-              fontSize: 64,
-              fontWeight: FontWeight.w900,
-              color: Colors.white,
-              height: 1.0)),
-      Text("km/h",
-          style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.bold,
-              color: _accentColor)),
-      const SizedBox(height: 14),
-      Container(height: 2, width: 100, color: _softLineColor),
-      const SizedBox(height: 10),
-      Text("Hararet: $_temp°C",
-          style: const TextStyle(
-              fontSize: 12, color: Colors.white70)),
-      Text("Yük: %$_load",
-          style: const TextStyle(
-              fontSize: 12, color: Colors.white70)),
-    ],
-  ),
-),
-Positioned(
-  right: 0,
-  top: 0,
-  bottom: 0,
-  width: constraints.maxWidth * 0.32,
-  child: Column(
-    mainAxisAlignment: MainAxisAlignment.center,
-    children: [
-      Text("${(_rpm / 1000).toStringAsFixed(1)}",
-          style: const TextStyle(
-              fontSize: 64,
-              fontWeight: FontWeight.w900,
-              color: Colors.white,
-              height: 1.0)),
-      Text("x1000/min",
-          style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.bold,
-              color: _accentColor)),
-      const SizedBox(height: 14),
-      Container(height: 2, width: 100, color: _softLineColor),
-      const SizedBox(height: 10),
-      Text("$_volt • STFT ${_stft.toStringAsFixed(0)}%",
-          style: const TextStyle(
-              fontSize: 12, color: Colors.white70)),
-    ],
-  ),
-),
+            left: 0,
+            top: 0,
+            bottom: 0,
+            width: constraints.maxWidth * 0.32,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text("$_speed",
+                    style: const TextStyle(
+                        fontSize: 64,
+                        fontWeight: FontWeight.w900,
+                        color: Colors.white,
+                        height: 1.0)),
+                Text("km/h",
+                    style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        color: _accentColor)),
+                const SizedBox(height: 14),
+                Container(height: 2, width: 100, color: _softLineColor),
+                const SizedBox(height: 10),
+                Text("Hararet: $_temp°C",
+                    style: const TextStyle(
+                        fontSize: 12, color: Colors.white70)),
+                Text("Yük: %$_load",
+                    style: const TextStyle(
+                        fontSize: 12, color: Colors.white70)),
+              ],
+            ),
+          ),
+          // Sağ: RPM
+          Positioned(
+            right: 0,
+            top: 0,
+            bottom: 0,
+            width: constraints.maxWidth * 0.32,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text("${(_rpm / 1000).toStringAsFixed(1)}",
+                    style: const TextStyle(
+                        fontSize: 64,
+                        fontWeight: FontWeight.w900,
+                        color: Colors.white,
+                        height: 1.0)),
+                Text("x1000/min",
+                    style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        color: _accentColor)),
+                const SizedBox(height: 14),
+                Container(height: 2, width: 100, color: _softLineColor),
+                const SizedBox(height: 10),
+                Text("$_volt • STFT ${_stft.toStringAsFixed(0)}%",
+                    style: const TextStyle(
+                        fontSize: 12, color: Colors.white70)),
+              ],
+            ),
+          ),
+          // Orta kısım
           Positioned.fill(
-  child: Column(
-    children: [
-      const SizedBox(height: 8),
-      Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(
-            _obdOk ? Icons.link : Icons.link_off,
-            size: 14,
-            color: _obdOk
-                ? Colors.greenAccent
-                : (_connecting
-                    ? Colors.amberAccent
-                    : Colors.redAccent),
-          ),
-          const SizedBox(width: 6),
-          Text(_clock,
-              style: const TextStyle(
-                  fontSize: 34,
-                  fontWeight: FontWeight.w900,
-                  color: Colors.white,
-                  height: 1.0)),
-        ],
-      ),
-      Text(_date,
-          style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.bold,
-              color: _accentColor)),
-      const SizedBox(height: 4),
-      GestureDetector(
-        onTap: _editCustomText,
-        child: Text(_customText,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: _getCustomTextStyle()),
-      ),
-      Expanded(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 2),
-          child: GestureDetector(
-            onTap: () {
-              setState(() {
-                const states = ["closed", "door", "door2", "hood", "trunk"];
-                final idx = states.indexOf(_carState);
-                _carState = states[(idx + 1) % states.length];
-              });
-            },
-            onDoubleTap: () {
-              setState(() => _carState = "closed");
-            },
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 400),
-              child: Image.asset(
-                _carAsset(_carState),
-                key: ValueKey(_carState),
-                width: 280,
-                height: 180,
-                fit: BoxFit.contain,
-                color: _carColorIdx == 0
-                    ? null
-                    : _carColor.withValues(alpha: 0.55),
-                colorBlendMode: BlendMode.color,
-                errorBuilder: (_, __, ___) =>  Icon(
-                    Icons.directions_car,
-                    size: 80,
-                    color: _accentColor),
-              ),
-            ),
+            child: Column(
+              children: [
+                const SizedBox(height: 8),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      _obdOk ? Icons.link : Icons.link_off,
+                      size: 14,
+                      color: _obdOk
+                          ? Colors.greenAccent
+                          : (_connecting
+                              ? Colors.amberAccent
+                              : Colors.redAccent),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(_clock,
+                        style: const TextStyle(
+                            fontSize: 34,
+                            fontWeight: FontWeight.w900,
+                            color: Colors.white,
+                            height: 1.0)),
+                  ],
+                ),
+                Text(_date,
+                    style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        color: _accentColor)),
+                const SizedBox(height: 4),
+                GestureDetector(
+                  onTap: _editCustomText,
+                  child: Text(_customText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: _getCustomTextStyle()),
+                ),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: GestureDetector(
+                      onTap: () {
+                        setState(() {
+                          const states = ["closed", "door", "door2", "hood", "trunk"];
+                          final idx = states.indexOf(_carState);
+                          _carState = states[(idx + 1) % states.length];
+                        });
+                      },
+                      onDoubleTap: () {
+                        setState(() => _carState = "closed");
+                      },
+                      child: AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 400),
+                        child: Image.asset(
+                          _carAsset(_carState),
+                          key: ValueKey(_carState),
+                          width: 280,
+                          height: 180,
+                          fit: BoxFit.contain,
+                          color: _carColorValue == Colors.transparent
+                              ? null
+                              : _carColorValue,
+                          colorBlendMode: BlendMode.srcATop,
+                          errorBuilder: (_, __, ___) => Icon(
+                              Icons.directions_car,
+                              size: 80,
+                              color: _accentColor),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                      GestureDetector(
+        onTap: _showSongsModal,
+        child: Container(
+          padding: const EdgeInsets.symmetric(
+              horizontal: 12, vertical: 3),
+          decoration: BoxDecoration(
+              color: Colors.white10,
+              borderRadius: BorderRadius.circular(12)),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(mainAxisSize: MainAxisSize.min, children: [
+                Icon(Icons.music_note,
+                    size: 14, color: _accentColor),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                      (_trackIndex >= 0 &&
+                              _trackIndex < _tracks.length)
+                          ? _tracks[_trackIndex]
+                              .path
+                              .split('/')
+                              .last
+                              .replaceAll(
+                                  RegExp(
+                                      r'\.(mp3|m4a|wav|flac)$',
+                                      caseSensitive: false),
+                                  '')
+                          : "Müzik Seçilmedi",
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          fontSize: 12,
+                          color: Colors.white,
+                          fontWeight: FontWeight.w500)),
+                ),
+              ]),
+              if (_duration.inMilliseconds > 0)
+                Padding(
+                  padding: const EdgeInsets.only(top: 3),
+                  child: SizedBox(
+                    width: 120,
+                    height: 2,
+                    child: LinearProgressIndicator(
+                      value: _position.inMilliseconds /
+                          _duration.inMilliseconds,
+                      backgroundColor: Colors.white12,
+                      valueColor: AlwaysStoppedAnimation<Color>(
+                          _accentColor),
+                    ),
+                  ),
+                ),
+            ],
           ),
         ),
       ),
-      GestureDetector(
-  onTap: _showSongsModal,
-  child: Container(
-    padding: const EdgeInsets.symmetric(
-        horizontal: 12, vertical: 3),
-    decoration: BoxDecoration(
-        color: Colors.white10,
-        borderRadius: BorderRadius.circular(12)),
-    child: Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(Icons.music_note,
-              size: 14, color: _accentColor),
-          const SizedBox(width: 6),
-          Flexible(
-            child: Text(
-                (_trackIndex >= 0 &&
-                        _trackIndex < _tracks.length)
-                    ? _tracks[_trackIndex]
-                        .path
-                        .split('/')
-                        .last
-                        .replaceAll(
-                            RegExp(
-                                r'\.(mp3|m4a|wav|flac)$',
-                                caseSensitive: false),
-                            '')
-                    : "Müzik Seçilmedi",
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                    fontSize: 12,
-                    color: Colors.white,
-                    fontWeight: FontWeight.w500)),
-          ),
-        ]),
-        if (_duration.inMilliseconds > 0)
-          Padding(
-            padding: const EdgeInsets.only(top: 3),
-            child: SizedBox(
-              width: 120,
-              height: 2,
-              child: LinearProgressIndicator(
-                value: _position.inMilliseconds /
-                    _duration.inMilliseconds,
-                backgroundColor: Colors.white12,
-                valueColor: AlwaysStoppedAnimation<Color>(
-                    _accentColor),
+      const SizedBox(height: 4),
+      Padding(
+        padding: const EdgeInsets.only(bottom: 6),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+          children: [
+            // Türk bayrağı — tıkla: ekran koruyucu
+            GestureDetector(
+              onTap: () {
+                setState(() =>
+                    _screensaverAsset = 'assets/tr_flag.png');
+              },
+              child: AnimatedBuilder(
+                animation: _waveAnim,
+                builder: (context, child) {
+                  final wave =
+                      math.sin(_waveAnim.value * math.pi * 2);
+                  return Transform(
+                    alignment: Alignment.center,
+                    transform: Matrix4.identity()
+                      ..setEntry(3, 2, 0.0015)
+                      ..rotateZ(wave * 0.06)
+                      ..scale(1.0 + wave * 0.05),
+                    child: child,
+                  );
+                },
+                child: const CircleAvatar(
+                  radius: 30,
+                  backgroundColor: Colors.black,
+                  backgroundImage: AssetImage('assets/tr_flag.png'),
+                ),
               ),
             ),
-          ),
-      ],
-    ),
+            IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: Icon(Icons.navigation,
+                    color: _accentColor),
+                onPressed: () => InstalledApps.startApp(
+                    "com.google.android.apps.maps")),
+            IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: Icon(
+                    _isPlaying
+                        ? Icons.pause
+                        : Icons.play_arrow,
+                    color: Colors.white),
+                onPressed: () => _isPlaying
+                    ? _audio.pause()
+                    : (_trackIndex < 0
+                        ? _playTrack(0)
+                        : _audio.play())),
+            IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.queue_music,
+                    color: Colors.white),
+                onPressed: _showSongsModal),
+            IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.bluetooth_audio,
+                    color: Colors.lightBlueAccent),
+                onPressed: _openBtAudio),
+            IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: Icon(Icons.build_circle,
+                    color: _dtcs.isEmpty
+                        ? Colors.white54
+                        : Colors.redAccent),
+                onPressed: _showDtcModal),
+            // OBD Detay butonu
+            IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: Icon(Icons.analytics,
+                    color: _showObdPanel
+                        ? _accentColor
+                        : Colors.white70),
+                onPressed: () {
+                  setState(() => _showObdPanel = !_showObdPanel);
+                }),
+            // Araba renk çarkı butonu
+            IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: Icon(Icons.directions_car,
+                    color: _carColorValue == Colors.transparent
+                        ? Colors.white70
+                        : _carColorValue),
+                onPressed: () =>
+                    _showColorWheelDialog(isCarColor: true)),
+            // Tema renk çarkı butonu
+            IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: Icon(Icons.format_paint,
+                    color: _accentColor),
+                onPressed: () =>
+                    _showColorWheelDialog(isCarColor: false)),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF1F3A3E),
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(
+                    horizontal: 14, vertical: 4),
+                minimumSize: const Size(0, 32),
+              ),
+              onPressed: _showAppsModal,
+              child: const Text("MENÜ"),
+            ),
+            // Takım logosu — tıkla: ekran koruyucu, uzun bas: takım değiştir
+            GestureDetector(
+              onTap: () {
+                setState(() => _screensaverAsset =
+                    _teams[_teamIdx]['asset']);
+              },
+              onLongPress: () async {
+                setState(() =>
+                    _teamIdx = (_teamIdx + 1) % _teams.length);
+                (await SharedPreferences.getInstance())
+                    .setInt('team_idx', _teamIdx);
+              },
+              child: AnimatedBuilder(
+                animation: _waveAnim,
+                builder: (context, child) {
+                  final wave = math.sin(
+                      _waveAnim.value * math.pi * 2 + 1.5);
+                  return Transform(
+                    alignment: Alignment.center,
+                    transform: Matrix4.identity()
+                      ..setEntry(3, 2, 0.0015)
+                      ..rotateZ(wave * 0.05)
+                      ..scale(1.0 + wave * 0.05),
+                    child: child,
+                  );
+                },
+                child: CircleAvatar(
+                  radius: 30,
+                  backgroundColor: Colors.black,
+                  backgroundImage:
+                      AssetImage(_teams[_teamIdx]['asset']),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ],
   ),
 ),
-const SizedBox(height: 4),
-Padding(
-  padding: const EdgeInsets.only(bottom: 6),
-  child: Row(
-    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-    children: [
-      AnimatedBuilder(
-        animation: _waveAnim,
-        builder: (context, child) {
-          final wave =
-              math.sin(_waveAnim.value * math.pi * 2);
-          return Transform(
-            alignment: Alignment.center,
-            transform: Matrix4.identity()
-              ..setEntry(3, 2, 0.0015)
-              ..rotateZ(wave * 0.06)
-              ..scale(1.0 + wave * 0.05),
-            child: child,
-          );
-        },
-        child: const CircleAvatar(
-          radius: 30,
-          backgroundColor: Colors.black,
-          backgroundImage: AssetImage('assets/tr_flag.png'),
-        ),
-      ),
-      IconButton(
-          visualDensity: VisualDensity.compact,
-          icon: Icon(Icons.navigation,
-              color: _accentColor),
-          onPressed: () => InstalledApps.startApp(
-              "com.google.android.apps.maps")),
-      IconButton(
-          visualDensity: VisualDensity.compact,
-          icon: Icon(
-              _isPlaying
-                  ? Icons.pause
-                  : Icons.play_arrow,
-              color: Colors.white),
-          onPressed: () => _isPlaying
-              ? _audio.pause()
-              : (_trackIndex < 0
-                  ? _playTrack(0)
-                  : _audio.play())),
-      IconButton(
-          visualDensity: VisualDensity.compact,
-          icon: const Icon(Icons.queue_music,
-              color: Colors.white),
-          onPressed: _showSongsModal),
-      IconButton(
-          visualDensity: VisualDensity.compact,
-          icon: const Icon(Icons.bluetooth_audio,
-              color: Colors.lightBlueAccent),
-          onPressed: _openBtAudio),
-      IconButton(
-          visualDensity: VisualDensity.compact,
-          icon: Icon(Icons.build_circle,
-              color: _dtcs.isEmpty
-                  ? Colors.white54
-                  : Colors.redAccent),
-          onPressed: _showDtcModal),
-                            IconButton(
-                          visualDensity: VisualDensity.compact,
-                          icon: Icon(Icons.directions_car,
-                              color: _carColorIdx == 0
-                                  ? Colors.white70
-                                  : _carColor),
-                          onPressed: _showCarColorPicker),
-                      IconButton(
-                          visualDensity: VisualDensity.compact,
-                          icon: Icon(Icons.format_paint,
-                              color: _accentColor),
-                          onPressed: _showThemeColorPicker),
-                      ElevatedButton(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF1F3A3E),
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 14, vertical: 4),
-                          minimumSize: const Size(0, 32),
                         ),
-                        onPressed: _showAppsModal,
-                        child: const Text("MENÜ"),
+            ),
+          ),
+          // OBD Detay Paneli (araba resminin üzerinde şeffaf)
+          if (_showObdPanel)
+            Positioned(
+              left: 20,
+              right: 20,
+              top: 70,
+              bottom: 90,
+              child: GestureDetector(
+                onTap: () => setState(() => _showObdPanel = false),
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.85),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: _accentColor.withValues(alpha: 0.5), width: 1.5),
+                  ),
+                  child: Column(
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(Icons.analytics, color: _accentColor, size: 16),
+                              const SizedBox(width: 6),
+                              Text("OBD Verileri",
+                                  style: TextStyle(
+                                      color: _accentColor,
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.bold)),
+                            ],
+                          ),
+                          GestureDetector(
+                            onTap: () => setState(() => _showObdPanel = false),
+                            child: const Icon(Icons.close,
+                                color: Colors.white70, size: 18),
+                          ),
+                        ],
                       ),
-                      GestureDetector(
-                        onTap: () async {
-                          setState(() =>
-                              _teamIdx = (_teamIdx + 1) % _teams.length);
-                          (await SharedPreferences.getInstance())
-                              .setInt('team_idx', _teamIdx);
-                        },
-                        child: AnimatedBuilder(
-                          animation: _waveAnim,
-                          builder: (context, child) {
-                            final wave = math.sin(
-                                _waveAnim.value * math.pi * 2 + 1.5);
-                            return Transform(
-                              alignment: Alignment.center,
-                              transform: Matrix4.identity()
-                                ..setEntry(3, 2, 0.0015)
-                                ..rotateZ(wave * 0.05)
-                                ..scale(1.0 + wave * 0.05),
-                              child: child,
-                            );
-                          },
-                          child: CircleAvatar(
-                            radius: 30,
-                            backgroundColor: Colors.black,
-                            backgroundImage:
-                                AssetImage(_teams[_teamIdx]['asset']),
+                      const Divider(color: Colors.white24, height: 12),
+                      Expanded(
+                        child: SingleChildScrollView(
+                          child: Wrap(
+                            spacing: 12,
+                            runSpacing: 6,
+                            children: [
+                              _obdDataItem("Motor Yükü", "%$_load"),
+                              _obdDataItem("Soğutma", "$_temp°C"),
+                              _obdDataItem("STFT", "${_stft.toStringAsFixed(1)}%"),
+                              _obdDataItem("LTFT", "${_ltft.toStringAsFixed(1)}%"),
+                              _obdDataItem("Emme Manifold", "$_manifold kPa"),
+                              _obdDataItem("Motor Devri", "$_rpm rpm"),
+                              _obdDataItem("Araç Hızı", "$_speed km/h"),
+                              _obdDataItem("Ateşleme Avansı", "${_timingAdvance.toStringAsFixed(1)}°"),
+                              _obdDataItem("Emme Hava", "$_intakeTemp°C"),
+                              _obdDataItem("MAF", "${_maf.toStringAsFixed(1)} g/s"),
+                              _obdDataItem("Gaz Kelebeği", "%$_throttle"),
+                              _obdDataItem("Yakıt Seviyesi", "%$_fuelLevel"),
+                              _obdDataItem("Kontrol Voltajı", _volt),
+                            ],
                           ),
                         ),
                       ),
                     ],
                   ),
                 ),
-              ],
+              ),
             ),
-          ),
         ],
       );
     },
+  );
+}
+
+Widget _obdDataItem(String label, String value) {
+  return Container(
+    width: 150,
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+    decoration: BoxDecoration(
+      color: Colors.white.withValues(alpha: 0.08),
+      borderRadius: BorderRadius.circular(6),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(label,
+            style: const TextStyle(color: Colors.white54, fontSize: 9)),
+        Text(value,
+            style: const TextStyle(
+                color: Colors.white,
+                fontSize: 12,
+                fontWeight: FontWeight.bold)),
+      ],
+    ),
   );
 }
   
@@ -1118,12 +1394,96 @@ Padding(
     );
   }
 
+  // Tuş testi (bilinmeyen medya tuşlarını görmek için)
+  void _showKeyTest() {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.black,
+        title: Text("Tuş Testi",
+            style: TextStyle(color: _accentColor, fontSize: 16)),
+        content: const Text(
+          "Sağ knop'a bas / çevir. Ekranda tuş kodu görünecek.\n\n"
+          "Kodları bana bildir, uygulamaya ekleyeyim.",
+          style: TextStyle(color: Colors.white70, fontSize: 12),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text("Kapat", style: TextStyle(color: _accentColor)),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.black,
-      body: SafeArea(
-        child: _bmwGaugePanel(),
+    return Focus(
+      autofocus: true,
+      onKeyEvent: (node, event) {
+        if (event is KeyDownEvent) {
+          final key = event.logicalKey;
+          if (key == LogicalKeyboardKey.mediaPlayPause) {
+            if (_isPlaying) {
+              _audio.pause();
+            } else {
+              _trackIndex < 0 ? _playTrack(0) : _audio.play();
+            }
+            return KeyEventResult.handled;
+          }
+          if (key == LogicalKeyboardKey.mediaTrackNext) {
+            _playTrack(_trackIndex + 1);
+            return KeyEventResult.handled;
+          }
+          if (key == LogicalKeyboardKey.mediaTrackPrevious) {
+            _playTrack(_trackIndex - 1);
+            return KeyEventResult.handled;
+          }
+          if (key == LogicalKeyboardKey.mediaStop) {
+            _audio.stop();
+            return KeyEventResult.handled;
+          }
+        }
+        return KeyEventResult.ignored;
+      },
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        body: SafeArea(
+          child: _screensaverAsset != null
+              ? _screensaverView()
+              : Stack(
+                  children: [
+                    _bmwGaugePanel(),
+                    // Düşük yakıt / motor arızası uyarısı
+                    if (_dtcs.isNotEmpty || (_fuelLevel > 0 && _fuelLevel < 15))
+                      Positioned(
+                        top: 8,
+                        right: 20,
+                        child: Row(
+                          children: [
+                            if (_dtcs.isNotEmpty)
+                              const Tooltip(
+                                message: "Motor arızası",
+                                child: Icon(Icons.warning_amber_rounded,
+                                    color: Colors.redAccent, size: 16),
+                              ),
+                            if (_dtcs.isNotEmpty &&
+                                _fuelLevel > 0 &&
+                                _fuelLevel < 15)
+                              const SizedBox(width: 4),
+                            if (_fuelLevel > 0 && _fuelLevel < 15)
+                              Tooltip(
+                                message: "Düşük yakıt",
+                                child: Icon(Icons.local_gas_station,
+                                    color: Colors.orangeAccent, size: 16),
+                              ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+        ),
       ),
     );
   }
@@ -1144,7 +1504,6 @@ class _CapsulePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    // Arka plan devre çizgileri
     final circuitPaint = Paint()
       ..color = accentColor.withValues(alpha: 0.12)
       ..strokeWidth = 1.0
@@ -1204,11 +1563,7 @@ class _CapsulePainter extends CustomPainter {
     }
 
     if (speedRatio > 0.01) {
-      final speedColor = Color.lerp(
-        accentColor,
-        Colors.white,
-        speedRatio * 0.3,
-      )!;
+      final speedColor = Color.lerp(accentColor, Colors.white, speedRatio * 0.3)!;
       final fillPaint = Paint()
         ..color = speedColor.withValues(alpha: 0.15 + 0.35 * speedRatio)
         ..style = PaintingStyle.fill;
@@ -1292,7 +1647,6 @@ class _CapsulePainter extends CustomPainter {
           rightRect, math.pi * 0.3, -math.pi * 1.2 * rpmRatio, false, activeArcPaint);
     }
 
-    // Köşe noktaları
     final corners = [
       Offset(size.width * 0.04, size.height * 0.15),
       Offset(size.width * 0.04, size.height * 0.78),
@@ -1317,4 +1671,62 @@ class _CapsulePainter extends CustomPainter {
       old.speedRatio != speedRatio ||
       old.rpmRatio != rpmRatio ||
       old.accentColor != accentColor;
+}
+
+class _ColorWheelPainter extends CustomPainter {
+  final double hue;
+
+  _ColorWheelPainter({required this.hue});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = math.min(size.width, size.height) / 2;
+
+    // Renk çarkı (hue + saturation)
+    for (double r = radius; r > 0; r -= 1) {
+      final sweepPaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2;
+      for (double angle = 0; angle < 360; angle += 4) {
+        final h = angle;
+        final s = (r / radius).clamp(0.0, 1.0);
+        final color = HSVColor.fromAHSV(1.0, h, s, 1.0).toColor();
+        sweepPaint.color = color;
+        final a1 = (angle - 0.5) * math.pi / 180;
+        final a2 = (angle + 4.5) * math.pi / 180;
+        final p1 = Offset(
+            center.dx + r * math.cos(a1), center.dy + r * math.sin(a1));
+        final p2 = Offset(
+            center.dx + r * math.cos(a2), center.dy + r * math.sin(a2));
+        canvas.drawLine(p1, p2, sweepPaint);
+      }
+    }
+
+    // Seçili hue için gösterge halkası
+    final indicatorAngle = hue * math.pi / 180;
+    final indicatorPos = Offset(
+      center.dx + radius * 0.75 * math.cos(indicatorAngle),
+      center.dy + radius * 0.75 * math.sin(indicatorAngle),
+    );
+    canvas.drawCircle(
+      indicatorPos,
+      8,
+      Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.5,
+    );
+    canvas.drawCircle(
+      indicatorPos,
+      8,
+      Paint()
+        ..color = Colors.black
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _ColorWheelPainter old) => old.hue != hue;
 }
