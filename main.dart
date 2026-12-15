@@ -822,7 +822,7 @@ Widget _bmwGaugePanel() {
                 lineColor: _softLineColor,
               ),
             ),
-          ),
+          ],
           Positioned(
             left: 0,
             top: 0,
