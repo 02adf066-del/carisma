@@ -492,7 +492,7 @@ void _editCustomText() {
     builder: (_) => StatefulBuilder(
       builder: (ctx, setDialogState) => AlertDialog(
         backgroundColor: Colors.black,
-        title: const Text("Özel Yazı & Stil",
+        title: Text("Özel Yazı & Stil",
             style: TextStyle(color: _accentColor)),
         content: Column(mainAxisSize: MainAxisSize.min, children: [
           TextField(
@@ -540,7 +540,7 @@ void _editCustomText() {
               Future.microtask(() => ctrl.dispose());
             },
             child:
-                const Text("Kaydet", style: TextStyle(color: _accentColor)),
+                 Text("Kaydet", style: TextStyle(color: _accentColor)),
           ),
         ],
       ),
@@ -711,7 +711,7 @@ Widget _bmwGaugePanel() {
               fontWeight: FontWeight.w900,
               color: Colors.white,
               height: 1.0)),
-      const Text("km/h",
+      Text("km/h",
           style: TextStyle(
               fontSize: 16,
               fontWeight: FontWeight.bold,
@@ -742,7 +742,7 @@ Positioned(
               fontWeight: FontWeight.w900,
               color: Colors.white,
               height: 1.0)),
-      const Text("x1000/min",
+      Text("x1000/min",
           style: TextStyle(
               fontSize: 16,
               fontWeight: FontWeight.bold,
@@ -820,7 +820,7 @@ Positioned(
                     ? null
                     : _carColor.withValues(alpha: 0.55),
                 colorBlendMode: BlendMode.color,
-                errorBuilder: (_, __, ___) => const Icon(
+                errorBuilder: (_, __, ___) =>  Icon(
                     Icons.directions_car,
                     size: 80,
                     color: _accentColor),
