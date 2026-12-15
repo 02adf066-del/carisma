@@ -73,6 +73,10 @@ class _CarDashboardScreenState extends State<CarDashboardScreen>
   double _pMaf = 0.0, _pTimingAdvance = 0.0;
   List<String> _dtcs = [];
   bool _polling = false, _dtcReading = false;
+  int _failCount = 0;
+  bool _isCan = false;
+  Completer<String>? _pending;
+  Future<void> _lock = Future.value();
 
   String _customText = "MITSUBISHI CARISMA";
   int _textStyleIdx = 0, _textColorIdx = 0, _teamIdx = 0;
@@ -82,7 +86,6 @@ class _CarDashboardScreenState extends State<CarDashboardScreen>
   bool _showObdPanel = false;
   String? _screensaverAsset;
 
-  late AnimationController _carAnim;
   late AnimationController _waveCtrl;
   late AnimationController _saverCtrl;
   late Animation<double> _waveAnim;
@@ -114,7 +117,9 @@ void initState() {
     }
   });
   _posSub = _audio.positionStream.listen((pos) {
-    if (mounted) setState(() => _position = pos);
+    if (mounted && pos.inSeconds != _position.inSeconds) {
+      setState(() => _position = pos);
+    }
   });
   _durSub = _audio.durationStream.listen((dur) {
     if (mounted) setState(() => _duration = dur ?? Duration.zero);
@@ -125,11 +130,6 @@ void initState() {
     duration: const Duration(seconds: 2),
   )..repeat(reverse: true);
   _waveAnim = CurvedAnimation(parent: _waveCtrl, curve: Curves.easeInOut);
-
-  _carAnim = AnimationController(
-    vsync: this,
-    duration: const Duration(seconds: 2),
-  )..repeat();
 
   _saverCtrl = AnimationController(
     vsync: this,
@@ -148,7 +148,6 @@ void dispose() {
   _durSub?.cancel();
   _obdSub?.cancel();
   _waveCtrl.dispose();
-  _carAnim.dispose();
   _saverCtrl.dispose();
   _audio.dispose();
   _obd?.close().catchError((_) {});
@@ -169,8 +168,7 @@ Future<void> _loadPrefs() async {
     _themeColorValue = Color(tc);
   });
 }
-
-void _updateClock() {
+  void _updateClock() {
   final now = DateTime.now();
   const months = [
     "Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran",
@@ -274,23 +272,39 @@ Future<void> _initObdLink() async {
       _obd = null;
     });
 
-    for (final c in ["ATZ", "ATE0", "ATL0", "ATSP0"]) {
-      await _writeObd(c);
-      await Future.delayed(Duration(milliseconds: c == "ATZ" ? 1200 : 300));
+    await _writeObd("ATZ", timeoutMs: 3000);
+    for (final c in ["ATE0", "ATL0", "ATS1", "ATH0", "ATSP0"]) {
+      await _writeObd(c, timeoutMs: 1500);
     }
-    await _writeObd("0100");
-    await Future.delayed(const Duration(milliseconds: 300));
+    await _writeObd("0100", timeoutMs: 9000);
+    final pn = (await _writeObd("ATDPN"))
+        .replaceAll(RegExp(r'[^0-9A-Fa-f]'), '');
+    final digit = (pn.length > 1 && pn.startsWith('A')) ? pn[1] : pn;
+    _isCan = digit.length == 1 && "6789".contains(digit);
 
-    const q = [
-      "010D", "010C", "0105", "0104", "0106", "0107",
-      "010B", "010E", "010F", "0110", "0111", "012F", "ATRV"
+    const slow = [
+      "0105", "0104", "0106", "0107", "010B", "010E",
+      "010F", "0110", "0111", "012F", "ATRV"
     ];
+    // Hız ve devir her turda, diğerleri sırayla sorulur
+    final q = <String>[];
+    for (final s in slow) {
+      q.addAll(["010D", "010C", s]);
+    }
+    _failCount = 0;
     _pollTimer?.cancel();
-    _pollTimer = Timer.periodic(const Duration(milliseconds: 350), (_) async {
-      if (!_obdOk || _polling || _dtcReading) return;
+    _pollTimer = Timer.periodic(const Duration(milliseconds: 80), (_) async {
+      if (!_obdOk || _polling) return;
       _polling = true;
       try {
-        await _writeObd(q[_pollIdx++ % q.length]);
+        final cmd = q[_pollIdx++ % q.length];
+        final raw = await _writeObd(cmd);
+        if (raw.isEmpty) {
+          if (++_failCount >= 10) _dropObd();
+        } else {
+          _failCount = 0;
+          _decodeObd(cmd, raw);
+        }
         if (mounted) {
           setState(() {
             _speed = _pSpeed;
@@ -325,60 +339,86 @@ Future<void> _initObdLink() async {
   }
 }
 
-Future<void> _writeObd(String cmd) async {
-  if (_obd != null && _obd!.isConnected) {
-    _lastCmd = cmd;
-    _obd!.output.add(Uint8List.fromList(utf8.encode("$cmd\r")));
-    await _obd!.output.allSent;
+Future<String> _writeObd(String cmd, {int timeoutMs = 1500}) {
+  final run = _lock.then((_) => _sendObd(cmd, timeoutMs));
+  _lock = run.then((_) {}, onError: (_) {});
+  return run;
+}
+
+Future<String> _sendObd(String cmd, int timeoutMs) async {
+  final o = _obd;
+  if (o == null || !o.isConnected) return "";
+  _buf = "";
+  _lastCmd = cmd;
+  final c = Completer<String>();
+  _pending = c;
+  try {
+    o.output.add(Uint8List.fromList(utf8.encode("$cmd\r")));
+    await o.output.allSent;
+    return await c.future
+        .timeout(Duration(milliseconds: timeoutMs), onTimeout: () => "");
+  } catch (_) {
+    return "";
+  } finally {
+    if (identical(_pending, c)) _pending = null;
+  }
+}
+
+void _dropObd() {
+  _pollTimer?.cancel();
+  _obdSub?.cancel();
+  _obd?.close().catchError((_) {});
+  _obd = null;
+  if (mounted) {
+    setState(() {
+      _obdOk = false;
+      _obdStatus = "Koptu";
+    });
   }
 }
 
 Future<void> _readDtcs() async {
-  if (!_obdOk || _dtcReading) return;
-  _dtcReading = true;
-  _dtcBuf = "";
-  try {
-    await _writeObd("03");
-    await Future.delayed(const Duration(milliseconds: 800));
-  } finally {
-    _dtcReading = false;
-  }
-}
-  
-void _handleIncoming(Uint8List data) {
-  _buf += utf8.decode(data, allowMalformed: true);
-  if (_buf.contains('>')) {
-    final clean = _buf.replaceAll(RegExp(r'[>\r\n]'), ' ').trim();
-    _buf = "";
-    if (_lastCmd == "03") {
-      _dtcBuf += " $clean";
-      if (_dtcBuf.contains("43")) {
-        _decodeDtcs(_dtcBuf);
-        _dtcBuf = "";
-      }
-    } else {
-      _decodeObd(clean);
-    }
-  }
+  if (!_obdOk) return;
+  final raw = await _writeObd("03", timeoutMs: 4000);
+  _decodeDtcs(raw);
 }
 
-void _decodeObd(String txt) {
-  if (!mounted) return;
-  if (_lastCmd == "04" && txt.contains("44")) {
-    setState(() => _dtcs = []);
-    return;
+void _handleIncoming(Uint8List data) {
+  _buf += utf8.decode(data, allowMalformed: true);
+  if (!_buf.contains('>')) return;
+  final raw = _buf;
+  _buf = "";
+  final c = _pending;
+  if (c != null && !c.isCompleted) c.complete(raw);
+}
+  // Cevaptan sadece hex baytlarını çıkarır (SEARCHING..., NO DATA vb. atılır)
+List<String> _hexBytes(String raw) {
+  final out = <String>[];
+  for (var line in raw.split(RegExp(r'[\r\n]+'))) {
+    line = line.replaceAll('>', '').trim();
+    if (line.isEmpty) continue;
+    line = line.replaceFirst(RegExp(r'^[0-9A-Fa-f]:\s*'), '');
+    if (RegExp(r'^[0-9A-Fa-f]{3}$').hasMatch(line)) continue;
+    if (RegExp(r'[^0-9A-Fa-f\s]').hasMatch(line)) continue;
+    out.addAll(line
+        .split(RegExp(r'\s+'))
+        .where((x) => x.length == 2)
+        .map((x) => x.toUpperCase()));
   }
-  if (_lastCmd == "ATRV") {
-    final v = RegExp(r'(\d+\.\d+)\s*V').firstMatch(txt);
+  return out;
+}
+
+void _decodeObd(String cmd, String raw) {
+  if (cmd == "ATRV") {
+    final v =
+        RegExp(r'(\d+(?:\.\d+)?)\s*V', caseSensitive: false).firstMatch(raw);
     if (v != null) _pVolt = "${v.group(1)} V";
     return;
   }
-  final b = txt.split(RegExp(r'\s+')).where((x) => x.length == 2).toList();
+  final b = _hexBytes(raw);
   int? pid(String id, [int o = 0]) {
     for (int i = 0; i < b.length - 1; i++) {
-      if (b[i].toUpperCase() == "41" &&
-          b[i + 1].toUpperCase() == id &&
-          i + 2 + o < b.length) {
+      if (b[i] == "41" && b[i + 1] == id && i + 2 + o < b.length) {
         return int.tryParse(b[i + 2 + o], radix: 16);
       }
     }
@@ -412,49 +452,64 @@ void _decodeObd(String txt) {
 }
 
 void _decodeDtcs(String raw) {
-  final hex = raw.split(RegExp(r'\s+')).where((x) => x.length == 2).toList();
+  final hex = _hexBytes(raw);
   final res = <String>[];
-  int i = hex.indexWhere((e) => e.toUpperCase() == "43") + 1;
-  while (i > 0 && i + 1 < hex.length) {
-    final a = int.tryParse(hex[i], radix: 16) ?? 0;
-    final b = int.tryParse(hex[i + 1], radix: 16) ?? 0;
-    if (a == 0 && b == 0) break;
-    res.add(
-        "${["P", "C", "B", "U"][a >> 6]}${(((a & 0x3F) << 4) | b).toRadixString(16).toUpperCase().padLeft(3, '0')}");
-    i += 2;
+  int i = hex.indexOf("43");
+  if (i >= 0) {
+    i += 1;
+    if (_isCan && i < hex.length) i += 1; // CAN: kod sayısı baytı
+    while (i + 1 < hex.length) {
+      final a = int.tryParse(hex[i], radix: 16) ?? 0;
+      final b = int.tryParse(hex[i + 1], radix: 16) ?? 0;
+      i += 2;
+      if (a == 0 && b == 0) break;
+      final letter = "PCBU"[a >> 6];
+      final d1 = (a >> 4) & 0x03;
+      final d2 = (a & 0x0F).toRadixString(16).toUpperCase();
+      final rest = b.toRadixString(16).toUpperCase().padLeft(2, '0');
+      res.add("$letter$d1$d2$rest");
+    }
   }
   if (mounted) setState(() => _dtcs = res);
 }
 
 Future<void> _scanAudioFiles() async {
-  final Set<File> out = {};
+  final Map<String, File> out = {};
+  final re = RegExp(r'\.(mp3|m4a|wav|flac)$', caseSensitive: false);
   for (final p in [
     '/storage/emulated/0/Music',
     '/storage/emulated/0/Download',
     '/storage/emulated/0',
   ]) {
-    final d = Directory(p);
-    if (await d.exists()) {
-      await for (final f in d.list(recursive: p != '/storage/emulated/0')) {
-        if (f is File &&
-            RegExp(r'\.(mp3|m4a|wav|flac)$', caseSensitive: false)
-                .hasMatch(f.path)) {
-          out.add(f);
-        }
+    try {
+      final d = Directory(p);
+      if (!await d.exists()) continue;
+      await for (final f in d
+          .list(recursive: p != '/storage/emulated/0', followLinks: false)
+          .handleError((_) {})) {
+        if (f is File && re.hasMatch(f.path)) out[f.path] = f;
       }
+    } catch (e) {
+      debugPrint("Tarama hatası ($p): $e");
     }
   }
-  if (mounted) setState(() => _tracks = out.toList());
+  final list = out.values.toList()
+    ..sort((a, b) => a.path.toLowerCase().compareTo(b.path.toLowerCase()));
+  if (mounted) setState(() => _tracks = list);
 }
 
 Future<void> _playTrack(int idx) async {
   if (_tracks.isEmpty) return;
   _trackIndex = idx < 0 ? _tracks.length - 1 : idx % _tracks.length;
-  setState(() {});
-  await _audio.setFilePath(_tracks[_trackIndex].path);
-  await _audio.play();
+  if (mounted) setState(() {});
+  try {
+    await _audio.setFilePath(_tracks[_trackIndex].path);
+    await _audio.play();
+  } catch (e) {
+    debugPrint("Çalma hatası: $e");
+  }
 }
-  
+
 TextStyle _getCustomTextStyle() {
   const colors = [
     Color(0xFF66D9FF),
@@ -546,14 +601,14 @@ void _editCustomText() {
                 setState(() => _customText = ctrl.text);
                 Navigator.pop(context);
               }
-              Future.microtask(() => ctrl.dispose());
             },
             child: Text("Kaydet", style: TextStyle(color: _accentColor)),
           ),
         ],
       ),
     ),
-  );
+  ).then((_) => Future.delayed(
+      const Duration(milliseconds: 400), ctrl.dispose));
 }
 
 Widget _presetChip(String label, TextEditingController ctrl,
@@ -588,28 +643,42 @@ void _showColorWheelDialog({required bool isCarColor}) {
   if (currentColor == Colors.transparent) {
     currentColor = const Color(0xFF66D9FF);
   }
-  double hue = HSVColor.fromColor(currentColor).hue;
-  double sat = HSVColor.fromColor(currentColor).saturation;
-  double val = HSVColor.fromColor(currentColor).value;
+  final hsv0 = HSVColor.fromColor(currentColor);
+  double hue = hsv0.hue, sat = hsv0.saturation, val = hsv0.value;
 
-  final oldColor = currentColor;
+  final oldCar = _carColorValue;
+  final oldTheme = _themeColorValue;
 
   showDialog(
     context: context,
     barrierDismissible: false,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setDialogState) {
-        final selectedColor = HSVColor.fromAHSV(1.0, hue, sat, val).toColor();
+        Color current() => HSVColor.fromAHSV(1.0, hue, sat, val).toColor();
 
         void applyPreview() {
+          final c = current();
           setState(() {
             if (isCarColor) {
-              _carColorValue = selectedColor;
+              _carColorValue = c;
             } else {
-              _themeColorValue = selectedColor;
+              _themeColorValue = c;
             }
           });
         }
+
+        void pick(Offset local) {
+          final dx = local.dx - 100;
+          final dy = local.dy - 100;
+          final dist = math.sqrt(dx * dx + dy * dy);
+          setDialogState(() {
+            sat = (dist / 100.0).clamp(0.0, 1.0).toDouble();
+            hue = ((math.atan2(dy, dx) * 180 / math.pi) + 360) % 360;
+          });
+          applyPreview();
+        }
+
+        final selectedColor = current();
 
         return AlertDialog(
           backgroundColor: Colors.black,
@@ -633,24 +702,11 @@ void _showColorWheelDialog({required bool isCarColor}) {
                   width: 200,
                   height: 200,
                   child: GestureDetector(
-                    onPanUpdate: (d) {
-                      final local = d.localPosition;
-                      final center = const Offset(100, 100);
-                      final dx = local.dx - center.dx;
-                      final dy = local.dy - center.dy;
-                      final dist = math.sqrt(dx * dx + dy * dy);
-                      final maxR = 100.0;
-                      final newSat = (dist / maxR).clamp(0.0, 1.0);
-                      final angle = math.atan2(dy, dx);
-                      final newHue = ((angle * 180 / math.pi) + 360) % 360;
-                      setDialogState(() {
-                        hue = newHue;
-                        sat = newSat;
-                      });
-                      applyPreview();
-                    },
+                    onTapDown: (d) => pick(d.localPosition),
+                    onPanStart: (d) => pick(d.localPosition),
+                    onPanUpdate: (d) => pick(d.localPosition),
                     child: CustomPaint(
-                      painter: _ColorWheelPainter(hue: hue),
+                      painter: _ColorWheelPainter(hue: hue, sat: sat),
                     ),
                   ),
                 ),
@@ -689,11 +745,8 @@ void _showColorWheelDialog({required bool isCarColor}) {
             TextButton(
               onPressed: () {
                 setState(() {
-                  if (isCarColor) {
-                    _carColorValue = oldColor;
-                  } else {
-                    _themeColorValue = oldColor;
-                  }
+                  _carColorValue = oldCar;
+                  _themeColorValue = oldTheme;
                 });
                 Navigator.pop(ctx);
               },
@@ -703,16 +756,20 @@ void _showColorWheelDialog({required bool isCarColor}) {
             TextButton(
               onPressed: () async {
                 final sp = await SharedPreferences.getInstance();
+                if (isCarColor) {
+                  await sp.setInt('car_color_value', 0);
+                } else {
+                  await sp.setInt('theme_color_value', 0xFF66D9FF);
+                }
+                if (!mounted) return;
                 setState(() {
                   if (isCarColor) {
                     _carColorValue = Colors.transparent;
-                    sp.setInt('car_color_value', 0);
                   } else {
                     _themeColorValue = const Color(0xFF66D9FF);
-                    sp.setInt('theme_color_value', 0xFF66D9FF);
                   }
                 });
-                Navigator.pop(ctx);
+                if (ctx.mounted) Navigator.pop(ctx);
               },
               child: Text(isCarColor ? "Orijinal" : "Varsayılan",
                   style: const TextStyle(color: Colors.orangeAccent)),
@@ -720,19 +777,25 @@ void _showColorWheelDialog({required bool isCarColor}) {
             TextButton(
               onPressed: () async {
                 final sp = await SharedPreferences.getInstance();
+                if (isCarColor) {
+                  await sp.setInt('car_color_value', selectedColor.toARGB32());
+                } else {
+                  await sp.setInt(
+                      'theme_color_value', selectedColor.toARGB32());
+                }
+                if (!mounted) return;
                 setState(() {
                   if (isCarColor) {
                     _carColorValue = selectedColor;
-                    sp.setInt('car_color_value', selectedColor.value);
                   } else {
                     _themeColorValue = selectedColor;
-                    sp.setInt('theme_color_value', selectedColor.value);
                   }
                 });
-                Navigator.pop(ctx);
+                if (ctx.mounted) Navigator.pop(ctx);
               },
               child: Text("Uygula",
-                  style: TextStyle(color: _accentColor, fontWeight: FontWeight.bold)),
+                  style: TextStyle(
+                      color: _accentColor, fontWeight: FontWeight.bold)),
             ),
           ],
         );
@@ -740,8 +803,7 @@ void _showColorWheelDialog({required bool isCarColor}) {
     ),
   );
 }
-  
-Widget _screensaverView() {
+  Widget _screensaverView() {
   return GestureDetector(
     onTap: () {
       setState(() => _screensaverAsset = null);
@@ -822,7 +884,7 @@ Widget _bmwGaugePanel() {
                 lineColor: _softLineColor,
               ),
             ),
-          ],
+          ),
           Positioned(
             left: 0,
             top: 0,
@@ -945,7 +1007,7 @@ Widget _bmwGaugePanel() {
                 color: _carColorValue == Colors.transparent
                     ? null
                     : _carColorValue,
-                colorBlendMode: BlendMode.srcATop,
+                colorBlendMode: BlendMode.modulate,
                 errorBuilder: (_, __, ___) => Icon(
                     Icons.directions_car,
                     size: 80,
@@ -1011,7 +1073,7 @@ Widget _bmwGaugePanel() {
           ),
         ),
       ),
-                      const SizedBox(height: 4),
+                            const SizedBox(height: 4),
                 Padding(
                   padding: const EdgeInsets.only(bottom: 6),
                   child: Row(
@@ -1222,12 +1284,31 @@ Widget _bmwGaugePanel() {
         ),
       ),
     ),
-  ],)
+  ),
+        ],
       );
     },
   );
  }
           
+Widget _obdDataItem(String label, String value) {
+  return SizedBox(
+    width: 150,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label,
+            style: const TextStyle(fontSize: 10, color: Colors.white54)),
+        Text(value,
+            style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.bold,
+                color: _accentColor)),
+      ],
+    ),
+  );
+}
+
 void _showSongsModal() {
   showModalBottomSheet(
     context: context,
@@ -1277,9 +1358,10 @@ void _showDtcModal() {
               ),
               TextButton(
                 onPressed: () async {
-                  await _writeObd("04");
-                  await Future.delayed(const Duration(milliseconds: 500));
-                  if (mounted) setState(() => _dtcs = []);
+                  final r = await _writeObd("04", timeoutMs: 3000);
+                  if (r.contains("44") && mounted) {
+                    setState(() => _dtcs = []);
+                  }
                   setModalState(() {});
                 },
                 child: const Text("Temizle",
@@ -1312,8 +1394,7 @@ void _showDtcModal() {
     ),
   );
 }
-
-void _showAppsModal() {
+  void _showAppsModal() {
   showModalBottomSheet(
     context: context,
     backgroundColor: Colors.black,
@@ -1512,24 +1593,24 @@ class _CapsulePainter extends CustomPainter {
       ..strokeWidth = 6
       ..color = Colors.white70
       ..strokeCap = StrokeCap.round;
-    canvas.drawArc(rightRect, math.pi * 0.3, math.pi * 1.2, false, rightArcPaint);
+    canvas.drawArc(rightRect, math.pi * 0.5, -math.pi * 1.2, false, rightArcPaint);
 
     final rightGlowPaint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 16
       ..color = accentColor.withValues(alpha: 0.2)
       ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 16);
-    canvas.drawArc(rightRect, math.pi * 0.3, math.pi * 1.2, false, rightGlowPaint);
+    canvas.drawArc(rightRect, math.pi * 0.5, -math.pi * 1.2, false, rightGlowPaint);
 
     final rightInnerPaint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.5
       ..color = accentColor.withValues(alpha: 0.5);
-    canvas.drawArc(rightRect.deflate(10), math.pi * 0.3, math.pi * 1.2, false,
+    canvas.drawArc(rightRect.deflate(10), math.pi * 0.5, -math.pi * 1.2, false,
         rightInnerPaint);
 
     for (int i = 0; i <= 8; i++) {
-      final angle = math.pi * 0.3 - math.pi * 1.2 * (i / 8);
+      final angle = math.pi * 0.5 - math.pi * 1.2 * (i / 8);
       final inner = Offset(
         rightCenter.dx + (rightRadius - 4) * math.cos(angle),
         rightCenter.dy + (rightRadius - 4) * math.sin(angle),
@@ -1550,7 +1631,7 @@ class _CapsulePainter extends CustomPainter {
         ..style = PaintingStyle.fill;
       canvas.drawArc(
           rightRect.deflate(4),
-          math.pi * 0.3,
+          math.pi * 0.5,
           -math.pi * 1.2 * rpmRatio,
           true,
           fillPaint);
@@ -1562,7 +1643,7 @@ class _CapsulePainter extends CustomPainter {
         ..strokeCap = StrokeCap.round
         ..maskFilter = MaskFilter.blur(BlurStyle.normal, 2 + 4 * rpmRatio);
       canvas.drawArc(
-          rightRect, math.pi * 0.3, -math.pi * 1.2 * rpmRatio, false, activeArcPaint);
+          rightRect, math.pi * 0.5, -math.pi * 1.2 * rpmRatio, false, activeArcPaint);
     }
 
     final corners = [
@@ -1593,57 +1674,52 @@ class _CapsulePainter extends CustomPainter {
           
 class _ColorWheelPainter extends CustomPainter {
   final double hue;
+  final double sat;
 
-  _ColorWheelPainter({required this.hue});
+  _ColorWheelPainter({required this.hue, required this.sat});
 
   @override
   void paint(Canvas canvas, Size size) {
     final center = Offset(size.width / 2, size.height / 2);
     final radius = math.min(size.width, size.height) / 2;
+    final rect = Rect.fromCircle(center: center, radius: radius);
 
-    for (double r = radius; r > 0; r -= 1) {
-      final sweepPaint = Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2;
-      for (double angle = 0; angle < 360; angle += 4) {
-        final h = angle;
-        final s = (r / radius).clamp(0.0, 1.0);
-        final color = HSVColor.fromAHSV(1.0, h, s, 1.0).toColor();
-        sweepPaint.color = color;
-        final a1 = (angle - 0.5) * math.pi / 180;
-        final a2 = (angle + 4.5) * math.pi / 180;
-        final p1 = Offset(
-            center.dx + r * math.cos(a1), center.dy + r * math.sin(a1));
-        final p2 = Offset(
-            center.dx + r * math.cos(a2), center.dy + r * math.sin(a2));
-        canvas.drawLine(p1, p2, sweepPaint);
-      }
-    }
+    final hueColors = List.generate(
+        13, (i) => HSVColor.fromAHSV(1.0, (i * 30.0) % 360, 1.0, 1.0).toColor());
+    canvas.drawCircle(
+        center,
+        radius,
+        Paint()..shader = SweepGradient(colors: hueColors).createShader(rect));
+    canvas.drawCircle(
+        center,
+        radius,
+        Paint()
+          ..shader = const RadialGradient(
+            colors: [Colors.white, Color(0x00FFFFFF)],
+          ).createShader(rect));
 
-    final indicatorAngle = hue * math.pi / 180;
-    final indicatorPos = Offset(
-      center.dx + radius * 0.75 * math.cos(indicatorAngle),
-      center.dy + radius * 0.75 * math.sin(indicatorAngle),
+    final a = hue * math.pi / 180;
+    final pos = Offset(
+      center.dx + radius * sat * math.cos(a),
+      center.dy + radius * sat * math.sin(a),
     );
     canvas.drawCircle(
-      indicatorPos,
-      8,
-      Paint()
-        ..color = Colors.white
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.5,
-    );
+        pos,
+        8,
+        Paint()
+          ..color = Colors.white
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.5);
     canvas.drawCircle(
-      indicatorPos,
-      8,
-      Paint()
-        ..color = Colors.black
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1,
-    );
+        pos,
+        8,
+        Paint()
+          ..color = Colors.black
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1);
   }
 
   @override
-  bool shouldRepaint(covariant _ColorWheelPainter old) => old.hue != hue;
+  bool shouldRepaint(covariant _ColorWheelPainter old) =>
+      old.hue != hue || old.sat != sat;
 }
-          
