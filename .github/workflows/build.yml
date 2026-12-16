@@ -39,6 +39,8 @@ jobs:
           sed -i 's/compileSdkVersion.*/compileSdkVersion = 36/' android/app/build.gradle.kts || true
           sed -i 's/compileSdk =.*/compileSdk = 36/' android/app/build.gradle.kts || true
           sed -i 's/ndkVersion.*/ndkVersion = "27.0.12077973"/' android/app/build.gradle.kts || true
+          sed -i 's/<application/<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"\/>\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"\/>\n    <application/' $MANIFEST
+          sed -i 's/android:launchMode="singleTop"/android:launchMode="singleTask"/' $MANIFEST
 
       - name: Paketleri Indir ve APK Derle
         run: |
@@ -50,4 +52,3 @@ jobs:
         with:
           name: Carisma-Launcher-APK
           path: build/app/outputs/flutter-apk/app-release.apk
-          
