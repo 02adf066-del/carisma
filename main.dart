@@ -85,6 +85,8 @@ class _CarDashboardScreenState extends State<CarDashboardScreen>
   Color _themeColorValue = const Color(0xFF66D9FF);
   bool _showObdPanel = false;
   String? _screensaverAsset;
+  String? _lastKey;
+  Timer? _lastKeyTimer;
 
   late AnimationController _waveCtrl;
   late AnimationController _saverCtrl;
@@ -105,6 +107,7 @@ class _CarDashboardScreenState extends State<CarDashboardScreen>
 @override
 void initState() {
   super.initState();
+  HardwareKeyboard.instance.addHandler(_onHardwareKey);
   _loadPrefs();
   _updateClock();
   _clockTimer =
@@ -148,6 +151,8 @@ void dispose() {
   _durSub?.cancel();
   _obdSub?.cancel();
   _waveCtrl.dispose();
+  HardwareKeyboard.instance.removeHandler(_onHardwareKey);
+  _lastKeyTimer?.cancel();
   _saverCtrl.dispose();
   _audio.dispose();
   _obd?.close().catchError((_) {});
@@ -168,7 +173,8 @@ Future<void> _loadPrefs() async {
     _themeColorValue = Color(tc);
   });
 }
-  void _updateClock() {
+
+void _updateClock() {
   final now = DateTime.now();
   const months = [
     "Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran",
@@ -391,7 +397,8 @@ void _handleIncoming(Uint8List data) {
   final c = _pending;
   if (c != null && !c.isCompleted) c.complete(raw);
 }
-  // Cevaptan sadece hex baytlarını çıkarır (SEARCHING..., NO DATA vb. atılır)
+
+// Cevaptan sadece hex baytlarını çıkarır (SEARCHING..., NO DATA vb. atılır)
 List<String> _hexBytes(String raw) {
   final out = <String>[];
   for (var line in raw.split(RegExp(r'[\r\n]+'))) {
@@ -803,7 +810,8 @@ void _showColorWheelDialog({required bool isCarColor}) {
     ),
   );
 }
-  Widget _screensaverView() {
+
+Widget _screensaverView() {
   return GestureDetector(
     onTap: () {
       setState(() => _screensaverAsset = null);
@@ -1073,7 +1081,7 @@ Widget _bmwGaugePanel() {
           ),
         ),
       ),
-                            const SizedBox(height: 4),
+                      const SizedBox(height: 4),
                 Padding(
                   padding: const EdgeInsets.only(bottom: 6),
                   child: Row(
@@ -1394,7 +1402,8 @@ void _showDtcModal() {
     ),
   );
 }
-  void _showAppsModal() {
+
+void _showAppsModal() {
   showModalBottomSheet(
     context: context,
     backgroundColor: Colors.black,
@@ -1417,36 +1426,61 @@ void _showDtcModal() {
   );
 }
           
+  bool _onHardwareKey(KeyEvent event) {
+    if (event is! KeyDownEvent) return false;
+    final key = event.logicalKey;
+
+    void showKey() {
+      _lastKeyTimer?.cancel();
+      if (mounted) {
+        setState(() => _lastKey =
+            "Tuş: ${key.keyLabel.isEmpty ? key.debugName : key.keyLabel} "
+            "(0x${key.keyId.toRadixString(16)})");
+      }
+      _lastKeyTimer = Timer(const Duration(seconds: 5), () {
+        if (mounted) setState(() => _lastKey = null);
+      });
+    }
+
+    if (key == LogicalKeyboardKey.mediaPlayPause) {
+      if (_isPlaying) {
+        _audio.pause();
+      } else {
+        _trackIndex < 0 ? _playTrack(0) : _audio.play();
+      }
+      return true;
+    }
+    if (key == LogicalKeyboardKey.mediaPlay) {
+      _trackIndex < 0 ? _playTrack(0) : _audio.play();
+      return true;
+    }
+    if (key == LogicalKeyboardKey.mediaPause) {
+      _audio.pause();
+      return true;
+    }
+    if (key == LogicalKeyboardKey.mediaStop) {
+      _audio.stop();
+      return true;
+    }
+    if (key == LogicalKeyboardKey.mediaTrackNext ||
+        key == LogicalKeyboardKey.mediaFastForward) {
+      _playTrack(_trackIndex + 1);
+      return true;
+    }
+    if (key == LogicalKeyboardKey.mediaTrackPrevious ||
+        key == LogicalKeyboardKey.mediaRewind) {
+      _playTrack(_trackIndex - 1);
+      return true;
+    }
+    // Tanınmayan tuş: ekranda kodunu göster (teşhis)
+    showKey();
+    return false;
+  }
+
   @override
   Widget build(BuildContext context) {
     return Focus(
       autofocus: true,
-      onKeyEvent: (node, event) {
-        if (event is KeyDownEvent) {
-          final key = event.logicalKey;
-          if (key == LogicalKeyboardKey.mediaPlayPause) {
-            if (_isPlaying) {
-              _audio.pause();
-            } else {
-              _trackIndex < 0 ? _playTrack(0) : _audio.play();
-            }
-            return KeyEventResult.handled;
-          }
-          if (key == LogicalKeyboardKey.mediaTrackNext) {
-            _playTrack(_trackIndex + 1);
-            return KeyEventResult.handled;
-          }
-          if (key == LogicalKeyboardKey.mediaTrackPrevious) {
-            _playTrack(_trackIndex - 1);
-            return KeyEventResult.handled;
-          }
-          if (key == LogicalKeyboardKey.mediaStop) {
-            _audio.stop();
-            return KeyEventResult.handled;
-          }
-        }
-        return KeyEventResult.ignored;
-      },
       child: Scaffold(
         backgroundColor: Colors.black,
         body: SafeArea(
@@ -1455,6 +1489,21 @@ void _showDtcModal() {
               : Stack(
                   children: [
                     _bmwGaugePanel(),
+                    if (_lastKey != null)
+                      Positioned(
+                        top: 4,
+                        left: 8,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                              color: Colors.black87,
+                              borderRadius: BorderRadius.circular(6)),
+                          child: Text(_lastKey!,
+                              style: const TextStyle(
+                                  fontSize: 11, color: Colors.amberAccent)),
+                        ),
+                      ),
                     if (_dtcs.isNotEmpty || (_fuelLevel > 0 && _fuelLevel < 15))
                       Positioned(
                         top: 8,
