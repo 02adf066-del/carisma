@@ -9,11 +9,17 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bluetooth_serial_plus/flutter_bluetooth_serial_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:just_audio_background/just_audio_background.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:installed_apps/installed_apps.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await JustAudioBackground.init(
+    androidNotificationChannelId: 'com.carisma.audio',
+    androidNotificationChannelName: 'Carisma Müzik',
+    androidNotificationOngoing: true,
+  );
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
   SystemChrome.setPreferredOrientations([
     DeviceOrientation.landscapeLeft,
@@ -48,6 +54,7 @@ class _CarDashboardScreenState extends State<CarDashboardScreen>
   StreamSubscription<PlayerState>? _audioSub;
   StreamSubscription<Duration>? _posSub;
   StreamSubscription<Duration?>? _durSub;
+  StreamSubscription<int?>? _idxSub;
   List<File> _tracks = [];
   int _trackIndex = -1;
   bool _isPlaying = false;
@@ -115,9 +122,9 @@ void initState() {
   _startServices();
   _audioSub = _audio.playerStateStream.listen((st) {
     if (mounted) setState(() => _isPlaying = st.playing);
-    if (st.processingState == ProcessingState.completed && _tracks.isNotEmpty) {
-      _playTrack(_trackIndex + 1);
-    }
+  });
+  _idxSub = _audio.currentIndexStream.listen((i) {
+    if (i != null && mounted) setState(() => _trackIndex = i);
   });
   _posSub = _audio.positionStream.listen((pos) {
     if (mounted && pos.inSeconds != _position.inSeconds) {
@@ -149,6 +156,7 @@ void dispose() {
   _audioSub?.cancel();
   _posSub?.cancel();
   _durSub?.cancel();
+  _idxSub?.cancel();
   _obdSub?.cancel();
   _waveCtrl.dispose();
   HardwareKeyboard.instance.removeHandler(_onHardwareKey);
@@ -194,13 +202,13 @@ void _updateClock() {
     });
   }
 }
-
-Future<void> _startServices() async {
+  Future<void> _startServices() async {
   final perms = <Permission>[
     Permission.audio,
     Permission.bluetoothConnect,
     Permission.bluetoothScan,
     Permission.locationWhenInUse,
+    Permission.notification,
   ];
   if (await Permission.storage.isDenied) perms.add(Permission.storage);
   if (await Permission.manageExternalStorage.isDenied) {
@@ -480,8 +488,7 @@ void _decodeDtcs(String raw) {
   }
   if (mounted) setState(() => _dtcs = res);
 }
-
-Future<void> _scanAudioFiles() async {
+  Future<void> _scanAudioFiles() async {
   final Map<String, File> out = {};
   final re = RegExp(r'\.(mp3|m4a|wav|flac)$', caseSensitive: false);
   for (final p in [
@@ -504,15 +511,43 @@ Future<void> _scanAudioFiles() async {
   final list = out.values.toList()
     ..sort((a, b) => a.path.toLowerCase().compareTo(b.path.toLowerCase()));
   if (mounted) setState(() => _tracks = list);
+  await _buildPlaylist();
+}
+
+Future<void> _buildPlaylist() async {
+  if (_tracks.isEmpty) return;
+  try {
+    final src = ConcatenatingAudioSource(
+      useLazyPreparation: true,
+      children: [
+        for (final f in _tracks)
+          AudioSource.uri(
+            Uri.file(f.path),
+            tag: MediaItem(
+              id: f.path,
+              title: f.path
+                  .split('/')
+                  .last
+                  .replaceAll(
+                      RegExp(r'\.(mp3|m4a|wav|flac)$', caseSensitive: false),
+                      ''),
+            ),
+          ),
+      ],
+    );
+    await _audio.setAudioSource(src, preload: false);
+    await _audio.setLoopMode(LoopMode.all);
+  } catch (e) {
+    debugPrint("Liste hatası: $e");
+  }
 }
 
 Future<void> _playTrack(int idx) async {
   if (_tracks.isEmpty) return;
-  _trackIndex = idx < 0 ? _tracks.length - 1 : idx % _tracks.length;
-  if (mounted) setState(() {});
+  final n = idx < 0 ? _tracks.length - 1 : idx % _tracks.length;
   try {
-    await _audio.setFilePath(_tracks[_trackIndex].path);
-    await _audio.play();
+    await _audio.seek(Duration.zero, index: n);
+    _audio.play();
   } catch (e) {
     debugPrint("Çalma hatası: $e");
   }
@@ -685,7 +720,6 @@ void _showColorWheelDialog({required bool isCarColor}) {
           });
           applyPreview();
         }
-
         final selectedColor = current();
 
         return AlertDialog(
@@ -899,29 +933,42 @@ Widget _bmwGaugePanel() {
             top: 0,
             bottom: 0,
             width: constraints.maxWidth * 0.32,
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
+            child: Stack(
               children: [
-                Text("$_speed",
-                    style: const TextStyle(
-                        fontSize: 64,
-                        fontWeight: FontWeight.w900,
-                        color: Colors.white,
-                        height: 1.0)),
-                Text("km/h",
-                    style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                        color: _accentColor)),
-                const SizedBox(height: 14),
-                Container(height: 2, width: 100, color: _softLineColor),
-                const SizedBox(height: 10),
-                Text("Hararet: $_temp°C",
-                    style: const TextStyle(
-                        fontSize: 12, color: Colors.white70)),
-                Text("Yük: %$_load",
-                    style: const TextStyle(
-                        fontSize: 12, color: Colors.white70)),
+                Positioned.fill(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text("$_speed",
+                            style: const TextStyle(
+                                fontSize: 120,
+                                fontWeight: FontWeight.w900,
+                                color: Colors.white,
+                                height: 1.0)),
+                      ),
+                      Text("km/h",
+                          style: TextStyle(
+                              fontSize: 24,
+                              fontWeight: FontWeight.bold,
+                              color: _accentColor)),
+                      const SizedBox(height: 10),
+                      Container(height: 2, width: 120, color: _softLineColor),
+                    ],
+                  ),
+                ),
+                Positioned(
+                  top: 22,
+                  left: 24,
+                  child: _cornerStat(Icons.thermostat, "$_temp°C",
+                      _temp >= 105 ? Colors.redAccent : Colors.white),
+                ),
+                Positioned(
+                  top: 22,
+                  right: 24,
+                  child: _cornerStat(Icons.engineering, "%$_load", Colors.white),
+                ),
               ],
             ),
           ),
@@ -933,15 +980,18 @@ Widget _bmwGaugePanel() {
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Text("${(_rpm / 1000).toStringAsFixed(1)}",
-                    style: const TextStyle(
-                        fontSize: 64,
-                        fontWeight: FontWeight.w900,
-                        color: Colors.white,
-                        height: 1.0)),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text("${(_rpm / 1000).toStringAsFixed(1)}",
+                      style: const TextStyle(
+                          fontSize: 120,
+                          fontWeight: FontWeight.w900,
+                          color: Colors.white,
+                          height: 1.0)),
+                ),
                 Text("x1000/min",
                     style: TextStyle(
-                        fontSize: 16,
+                        fontSize: 24,
                         fontWeight: FontWeight.bold,
                         color: _accentColor)),
                 const SizedBox(height: 14),
@@ -949,7 +999,7 @@ Widget _bmwGaugePanel() {
                 const SizedBox(height: 10),
                 Text("$_volt • STFT ${_stft.toStringAsFixed(0)}%",
                     style: const TextStyle(
-                        fontSize: 12, color: Colors.white70)),
+                        fontSize: 15, color: Colors.white70)),
               ],
             ),
           ),
@@ -1089,7 +1139,44 @@ Widget _bmwGaugePanel() {
           ),
         ),
       ),
-                      const SizedBox(height: 4),
+      const SizedBox(height: 2),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      iconSize: 40,
+                      padding: EdgeInsets.zero,
+                      constraints:
+                          const BoxConstraints(minWidth: 64, minHeight: 46),
+                      icon: const Icon(Icons.skip_previous, color: Colors.white),
+                      onPressed: () => _trackIndex < 0
+                          ? _playTrack(0)
+                          : _playTrack(_trackIndex - 1),
+                    ),
+                    IconButton(
+                      iconSize: 48,
+                      padding: EdgeInsets.zero,
+                      constraints:
+                          const BoxConstraints(minWidth: 72, minHeight: 46),
+                      icon: Icon(
+                          _isPlaying
+                              ? Icons.pause_circle_filled
+                              : Icons.play_circle_filled,
+                          color: _accentColor),
+                      onPressed: _togglePlayPause,
+                    ),
+                    IconButton(
+                      iconSize: 40,
+                      padding: EdgeInsets.zero,
+                      constraints:
+                          const BoxConstraints(minWidth: 64, minHeight: 46),
+                      icon: const Icon(Icons.skip_next, color: Colors.white),
+                      onPressed: () => _trackIndex < 0
+                          ? _playTrack(0)
+                          : _playTrack(_trackIndex + 1),
+                    ),
+                  ],
+                ),
                 Padding(
                   padding: const EdgeInsets.only(bottom: 6),
                   child: Row(
@@ -1115,54 +1202,48 @@ Widget _bmwGaugePanel() {
                             );
                           },
                           child: const CircleAvatar(
-                            radius: 30,
+                            radius: 36,
                             backgroundColor: Colors.black,
                             backgroundImage: AssetImage('assets/tr_flag.png'),
                           ),
                         ),
                       ),
                       IconButton(
-                          visualDensity: VisualDensity.compact,
+                          iconSize: 40,
+                          padding: const EdgeInsets.all(8),
                           icon: Icon(Icons.navigation,
                               color: _accentColor),
                           onPressed: () => InstalledApps.startApp(
                               "com.google.android.apps.maps")),
                       IconButton(
-                          visualDensity: VisualDensity.compact,
-                          icon: Icon(
-                              _isPlaying
-                                  ? Icons.pause
-                                  : Icons.play_arrow,
-                              color: Colors.white),
-                          onPressed: () => _isPlaying
-                              ? _audio.pause()
-                              : (_trackIndex < 0
-                                  ? _playTrack(0)
-                                  : _audio.play())),
-                      IconButton(
-                          visualDensity: VisualDensity.compact,
+                          iconSize: 40,
+                          padding: const EdgeInsets.all(8),
                           icon: const Icon(Icons.queue_music,
                               color: Colors.white),
                           onPressed: _showSongsModal),
                       IconButton(
-                          visualDensity: VisualDensity.compact,
+                          iconSize: 40,
+                          padding: const EdgeInsets.all(8),
                           icon: Icon(Icons.bluetooth_searching,
                               color: _obdOk ? Colors.greenAccent : Colors.redAccent),
                           onPressed: _showObdBtModal),
                       IconButton(
-                          visualDensity: VisualDensity.compact,
+                          iconSize: 40,
+                          padding: const EdgeInsets.all(8),
                           icon: const Icon(Icons.bluetooth_audio,
                               color: Colors.lightBlueAccent),
                           onPressed: _openBtAudio),
                       IconButton(
-                          visualDensity: VisualDensity.compact,
+                          iconSize: 40,
+                          padding: const EdgeInsets.all(8),
                           icon: Icon(Icons.build_circle,
                               color: _dtcs.isEmpty
                                   ? Colors.white54
                                   : Colors.redAccent),
                           onPressed: _showDtcModal),
                       IconButton(
-                          visualDensity: VisualDensity.compact,
+                          iconSize: 40,
+                          padding: const EdgeInsets.all(8),
                           icon: Icon(Icons.analytics,
                               color: _showObdPanel
                                   ? _accentColor
@@ -1171,7 +1252,8 @@ Widget _bmwGaugePanel() {
                             setState(() => _showObdPanel = !_showObdPanel);
                           }),
                       IconButton(
-                          visualDensity: VisualDensity.compact,
+                          iconSize: 40,
+                          padding: const EdgeInsets.all(8),
                           icon: Icon(Icons.directions_car,
                               color: _carColorValue == Colors.transparent
                                   ? Colors.white70
@@ -1179,7 +1261,8 @@ Widget _bmwGaugePanel() {
                           onPressed: () =>
                               _showColorWheelDialog(isCarColor: true)),
                       IconButton(
-                          visualDensity: VisualDensity.compact,
+                          iconSize: 40,
+                          padding: const EdgeInsets.all(8),
                           icon: Icon(Icons.format_paint,
                               color: _accentColor),
                           onPressed: () =>
@@ -1189,11 +1272,13 @@ Widget _bmwGaugePanel() {
                           backgroundColor: const Color(0xFF1F3A3E),
                           foregroundColor: Colors.white,
                           padding: const EdgeInsets.symmetric(
-                              horizontal: 14, vertical: 4),
-                          minimumSize: const Size(0, 32),
+                              horizontal: 20, vertical: 6),
+                          minimumSize: const Size(0, 46),
                         ),
                         onPressed: _showAppsModal,
-                        child: const Text("MENÜ"),
+                        child: const Text("MENÜ",
+                            style: TextStyle(
+                                fontSize: 18, fontWeight: FontWeight.bold)),
                       ),
                       GestureDetector(
                         onTap: () {
@@ -1221,7 +1306,7 @@ Widget _bmwGaugePanel() {
                             );
                           },
                           child: CircleAvatar(
-                            radius: 30,
+                            radius: 36,
                             backgroundColor: Colors.black,
                             backgroundImage:
                                 AssetImage(_teams[_teamIdx]['asset']),
@@ -1312,6 +1397,30 @@ Widget _bmwGaugePanel() {
   );
  }
           
+void _togglePlayPause() {
+  if (_tracks.isEmpty) return;
+  if (_isPlaying) {
+    _audio.pause();
+  } else if (_trackIndex < 0) {
+    _playTrack(0);
+  } else {
+    _audio.play();
+  }
+}
+
+Widget _cornerStat(IconData icon, String value, Color color) {
+  return Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Icon(icon, size: 30, color: _accentColor),
+      const SizedBox(width: 6),
+      Text(value,
+          style: TextStyle(
+              fontSize: 24, fontWeight: FontWeight.bold, color: color)),
+    ],
+  );
+}
+
 Widget _obdDataItem(String label, String value) {
   return SizedBox(
     width: 150,
@@ -1748,7 +1857,6 @@ void _showAppsModal() {
     ),
   );
 }
-          
   bool _onHardwareKey(KeyEvent event) {
     if (event is! KeyDownEvent) return false;
     final key = event.logicalKey;
@@ -2000,7 +2108,6 @@ class _CapsulePainter extends CustomPainter {
       );
       canvas.drawLine(inner, outer, tickPaint);
     }
-
     if (rpmRatio > 0.01) {
       final rpmColor = rpmRatio < 0.85
           ? accentColor
@@ -2102,3 +2209,5 @@ class _ColorWheelPainter extends CustomPainter {
   bool shouldRepaint(covariant _ColorWheelPainter old) =>
       old.hue != hue || old.sat != sat;
 }
+
+         
