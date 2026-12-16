@@ -42,6 +42,32 @@ jobs:
           sed -i 's/<application/<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"\/>\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"\/>\n    <application/' $MANIFEST
           sed -i 's/android:launchMode="singleTop"/android:launchMode="singleTask"/' $MANIFEST
 
+      - name: Medya Oturumu Ayari (fiziksel tuslar icin)
+        run: |
+          python3 - <<'PYEOF'
+          p = "android/app/src/main/AndroidManifest.xml"
+          s = open(p, encoding="utf-8").read()
+          perms = ["WAKE_LOCK", "FOREGROUND_SERVICE",
+                   "FOREGROUND_SERVICE_MEDIA_PLAYBACK", "POST_NOTIFICATIONS"]
+          add = "".join('    <uses-permission android:name="android.permission.%s"/>\n' % x for x in perms)
+          s = s.replace("<application", add + "    <application", 1)
+          s = s.replace('android:name=".MainActivity"', 'android:name="com.ryanheise.audioservice.AudioServiceActivity"')
+          extra = '''    <service android:name="com.ryanheise.audioservice.AudioService" android:foregroundServiceType="mediaPlayback" android:exported="true">
+              <intent-filter>
+                  <action android:name="android.media.browse.MediaBrowserService"/>
+              </intent-filter>
+          </service>
+          <receiver android:name="com.ryanheise.audioservice.MediaButtonReceiver" android:exported="true">
+              <intent-filter>
+                  <action android:name="android.intent.action.MEDIA_BUTTON"/>
+              </intent-filter>
+          </receiver>
+          '''
+          s = s.replace("</application>", extra + "</application>", 1)
+          open(p, "w", encoding="utf-8").write(s)
+          print(s)
+          PYEOF
+
       - name: Paketleri Indir ve APK Derle
         run: |
           flutter pub get
@@ -52,3 +78,4 @@ jobs:
         with:
           name: Carisma-Launcher-APK
           path: build/app/outputs/flutter-apk/app-release.apk
+          
