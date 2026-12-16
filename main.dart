@@ -200,6 +200,7 @@ Future<void> _startServices() async {
     Permission.audio,
     Permission.bluetoothConnect,
     Permission.bluetoothScan,
+    Permission.locationWhenInUse,
   ];
   if (await Permission.storage.isDenied) perms.add(Permission.storage);
   if (await Permission.manageExternalStorage.isDenied) {
@@ -241,7 +242,7 @@ Future<void> _initObdLink() async {
 
     final sp = await SharedPreferences.getInstance();
     String? mac = sp.getString('obd_mac_address');
-    if (mac == null) {
+    if (mac == null && sp.getBool('obd_no_auto') != true) {
       for (final d in await FlutterBluetoothSerial.instance.getBondedDevices()) {
         if (RegExp(r'OBD|ELM|V-LINK', caseSensitive: false)
             .hasMatch(d.name ?? '')) {
@@ -959,14 +960,21 @@ Widget _bmwGaugePanel() {
       Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(
-            _obdOk ? Icons.link : Icons.link_off,
-            size: 14,
-            color: _obdOk
-                ? Colors.greenAccent
-                : (_connecting
-                    ? Colors.amberAccent
-                    : Colors.redAccent),
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: _showObdBtModal,
+            child: Padding(
+              padding: const EdgeInsets.all(8),
+              child: Icon(
+                _obdOk ? Icons.link : Icons.link_off,
+                size: 16,
+                color: _obdOk
+                    ? Colors.greenAccent
+                    : (_connecting
+                        ? Colors.amberAccent
+                        : Colors.redAccent),
+              ),
+            ),
           ),
           const SizedBox(width: 6),
           Text(_clock,
@@ -1136,6 +1144,11 @@ Widget _bmwGaugePanel() {
                           icon: const Icon(Icons.queue_music,
                               color: Colors.white),
                           onPressed: _showSongsModal),
+                      IconButton(
+                          visualDensity: VisualDensity.compact,
+                          icon: Icon(Icons.bluetooth_searching,
+                              color: _obdOk ? Colors.greenAccent : Colors.redAccent),
+                          onPressed: _showObdBtModal),
                       IconButton(
                           visualDensity: VisualDensity.compact,
                           icon: const Icon(Icons.bluetooth_audio,
@@ -1317,6 +1330,316 @@ Widget _obdDataItem(String label, String value) {
   );
 }
 
+Future<void> _connectObdTo(String mac) async {
+  final sp = await SharedPreferences.getInstance();
+  await sp.setString('obd_mac_address', mac);
+  await sp.setBool('obd_no_auto', false);
+  for (int i = 0; i < 60 && _connecting; i++) {
+    await Future.delayed(const Duration(milliseconds: 250));
+  }
+  _dropObd();
+  await Future.delayed(const Duration(milliseconds: 300));
+  await _initObdLink();
+}
+
+void _showObdBtModal() {
+  bool btOn = false, scanning = false, loaded = false, busy = false;
+  String info = "";
+  String? savedMac;
+  List<BluetoothDevice> bonded = [];
+  final Map<String, BluetoothDiscoveryResult> found = {};
+  StreamSubscription<BluetoothDiscoveryResult>? scanSub;
+
+  showModalBottomSheet(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.black,
+    constraints:
+        BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.92),
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setM) {
+        void upd() {
+          if (ctx.mounted) setM(() {});
+        }
+
+        Future<void> refresh() async {
+          final sp = await SharedPreferences.getInstance();
+          savedMac = sp.getString('obd_mac_address');
+          try {
+            final st = await FlutterBluetoothSerial.instance.state;
+            btOn = st == BluetoothState.STATE_ON;
+            bonded = btOn
+                ? await FlutterBluetoothSerial.instance.getBondedDevices()
+                : [];
+          } catch (_) {}
+          upd();
+        }
+
+        if (!loaded) {
+          loaded = true;
+          refresh();
+        }
+
+        String nameOf(String mac) {
+          for (final d in bonded) {
+            if (d.address == mac) return d.name ?? mac;
+          }
+          return mac;
+        }
+
+        Future<void> toggleBt(bool on) async {
+          busy = true;
+          info = on ? "Bluetooth açılıyor..." : "Bluetooth kapatılıyor...";
+          upd();
+          try {
+            if (on) {
+              await FlutterBluetoothSerial.instance.requestEnable();
+            } else {
+              await FlutterBluetoothSerial.instance.requestDisable();
+            }
+          } catch (_) {}
+          await Future.delayed(const Duration(milliseconds: 800));
+          busy = false;
+          info = "";
+          await refresh();
+        }
+
+        Future<void> connectTo(String mac) async {
+          busy = true;
+          info = "Bağlanıyor... (30 sn kadar sürebilir)";
+          upd();
+          await _connectObdTo(mac);
+          savedMac = mac;
+          busy = false;
+          info = _obdOk
+              ? "Bağlandı ✓"
+              : "Bağlanamadı. Adaptörün takılı ve kontağın açık olduğunu kontrol et.";
+          upd();
+        }
+
+        Future<void> forget() async {
+          final sp = await SharedPreferences.getInstance();
+          await sp.remove('obd_mac_address');
+          await sp.setBool('obd_no_auto', true);
+          _dropObd();
+          savedMac = null;
+          info = "Kayıtlı cihaz silindi";
+          upd();
+        }
+
+        Future<void> scan() async {
+          if (scanning || busy) return;
+          if (!btOn) {
+            info = "Önce Bluetooth'u aç";
+            upd();
+            return;
+          }
+          await scanSub?.cancel();
+          found.clear();
+          scanning = true;
+          info = "Aranıyor...";
+          upd();
+          try {
+            scanSub = FlutterBluetoothSerial.instance.startDiscovery().listen(
+              (r) {
+                found[r.device.address] = r;
+                upd();
+              },
+              onDone: () {
+                scanning = false;
+                info = found.isEmpty ? "Cihaz bulunamadı" : "";
+                upd();
+              },
+            );
+          } catch (_) {
+            scanning = false;
+            info = "Arama başlatılamadı (izinleri kontrol et)";
+            upd();
+          }
+        }
+
+        Future<void> pairAndConnect(BluetoothDevice d) async {
+          if (busy) return;
+          await scanSub?.cancel();
+          FlutterBluetoothSerial.instance.cancelDiscovery().catchError((_) {});
+          scanning = false;
+          busy = true;
+          info = "Eşleşiyor...";
+          upd();
+          bool ok = d.isBonded;
+          if (!ok) {
+            for (final pin in ["1234", "0000"]) {
+              FlutterBluetoothSerial.instance
+                  .setPairingRequestHandler((request) async {
+                if (request.pairingVariant == PairingVariant.Pin) return pin;
+                return null;
+              });
+              try {
+                ok = (await FlutterBluetoothSerial.instance
+                        .bondDeviceAtAddress(d.address)) ==
+                    true;
+              } catch (_) {
+                ok = false;
+              }
+              if (ok) break;
+            }
+            FlutterBluetoothSerial.instance.setPairingRequestHandler(null);
+          }
+          if (!ok) {
+            busy = false;
+            info = "Eşleşme başarısız";
+            upd();
+            return;
+          }
+          bonded = await FlutterBluetoothSerial.instance.getBondedDevices();
+          busy = false;
+          await connectTo(d.address);
+        }
+
+        final unpaired =
+            found.values.where((r) => !r.device.isBonded).toList();
+
+        return ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.all(16),
+          children: [
+            Row(
+              children: [
+                Icon(Icons.bluetooth_searching, color: _accentColor),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text("OBD Bluetooth",
+                      style: TextStyle(
+                          color: _accentColor,
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold)),
+                ),
+                const Text("Bluetooth",
+                    style: TextStyle(color: Colors.white70, fontSize: 12)),
+                Switch(
+                  value: btOn,
+                  activeColor: _accentColor,
+                  onChanged: busy ? null : (v) => toggleBt(v),
+                ),
+              ],
+            ),
+            Text(
+              _obdOk ? "OBD durumu: Bağlı" : "OBD durumu: Bağlı değil ($_obdStatus)",
+              style: TextStyle(
+                  color: _obdOk ? Colors.greenAccent : Colors.redAccent,
+                  fontSize: 13,
+                  fontWeight: FontWeight.bold),
+            ),
+            if (info.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(info,
+                    style: const TextStyle(
+                        color: Colors.amberAccent, fontSize: 12)),
+              ),
+            const SizedBox(height: 8),
+            if (savedMac != null)
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                    color: Colors.white10,
+                    borderRadius: BorderRadius.circular(10)),
+                child: Row(
+                  children: [
+                    const Icon(Icons.star, color: Colors.amberAccent, size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(nameOf(savedMac!),
+                              style: const TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.bold)),
+                          Text(savedMac!,
+                              style: const TextStyle(
+                                  color: Colors.white54, fontSize: 11)),
+                        ],
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: busy ? null : () => connectTo(savedMac!),
+                      child: const Text("Bağlan"),
+                    ),
+                    TextButton(
+                      onPressed: busy ? null : forget,
+                      child: const Text("Unut",
+                          style: TextStyle(color: Colors.redAccent)),
+                    ),
+                  ],
+                ),
+              ),
+            const SizedBox(height: 12),
+            const Text("Eşleşmiş cihazlar",
+                style: TextStyle(color: Colors.white70, fontSize: 13)),
+            if (bonded.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 8),
+                child: Text("Yok",
+                    style: TextStyle(color: Colors.white38, fontSize: 12)),
+              ),
+            for (final d in bonded)
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.bluetooth, color: Colors.white70),
+                title: Text(d.name ?? "Bilinmeyen",
+                    style: const TextStyle(color: Colors.white)),
+                subtitle: Text(d.address,
+                    style:
+                        const TextStyle(color: Colors.white38, fontSize: 11)),
+                trailing: d.address == savedMac
+                    ? Icon(Icons.check_circle, color: _accentColor)
+                    : null,
+                onTap: busy ? null : () => connectTo(d.address),
+              ),
+            const SizedBox(height: 12),
+            ElevatedButton.icon(
+              onPressed: (scanning || busy) ? null : scan,
+              icon: scanning
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.search),
+              label: Text(scanning ? "Aranıyor..." : "Yeni cihaz ara"),
+            ),
+            for (final r in unpaired)
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.bluetooth_disabled,
+                    color: Colors.white54),
+                title: Text(
+                    (r.device.name == null || r.device.name!.isEmpty)
+                        ? "Bilinmeyen"
+                        : r.device.name!,
+                    style: const TextStyle(color: Colors.white)),
+                subtitle: Text("${r.device.address}  •  ${r.rssi} dBm",
+                    style:
+                        const TextStyle(color: Colors.white38, fontSize: 11)),
+                trailing: const Text("Eşleş ve bağlan",
+                    style: TextStyle(color: Colors.lightBlueAccent, fontSize: 12)),
+                onTap: busy ? null : () => pairAndConnect(r.device),
+              ),
+            const SizedBox(height: 8),
+            const Text(
+              "İpucu: Adaptörü tak, kontağı aç, 'Yeni cihaz ara'ya bas. Şifre sorulursa 1234 ve 0000 otomatik denenir.",
+              style: TextStyle(color: Colors.white38, fontSize: 11),
+            ),
+          ],
+        );
+      },
+    ),
+  ).whenComplete(() {
+    scanSub?.cancel();
+    FlutterBluetoothSerial.instance.cancelDiscovery().catchError((_) {});
+  });
+}
+
 void _showSongsModal() {
   showModalBottomSheet(
     context: context,
@@ -1479,7 +1802,14 @@ void _showAppsModal() {
 
   @override
   Widget build(BuildContext context) {
-    return Focus(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop && _screensaverAsset != null) {
+          setState(() => _screensaverAsset = null);
+        }
+      },
+      child: Focus(
       autofocus: true,
       child: Scaffold(
         backgroundColor: Colors.black,
@@ -1533,10 +1863,10 @@ void _showAppsModal() {
                 ),
         ),
       ),
-    );
+    ));
   }
-          }
-          
+}
+
 class _CapsulePainter extends CustomPainter {
   final double speedRatio;
   final double rpmRatio;
