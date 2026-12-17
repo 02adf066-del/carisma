@@ -78,4 +78,3 @@ jobs:
         with:
           name: Carisma-Launcher-APK
           path: build/app/outputs/flutter-apk/app-release.apk
-          
