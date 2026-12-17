@@ -9,10 +9,16 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bluetooth_serial_plus/flutter_bluetooth_serial_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:just_audio_background/just_audio_background.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:installed_apps/installed_apps.dart';
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await JustAudioBackground.init(
+    androidNotificationChannelId: 'com.carisma.audio',
+    androidNotificationChannelName: 'Carisma Müzik',
+    androidNotificationOngoing: true,
+  );
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
   SystemChrome.setPreferredOrientations([
     DeviceOrientation.landscapeLeft,
@@ -42,6 +48,8 @@ class _CarDashboardScreenState extends State<CarDashboardScreen>
   StreamSubscription<PlayerState>? _audioSub;
   StreamSubscription<Duration>? _posSub;
   StreamSubscription<Duration?>? _durSub;
+  StreamSubscription<int?>? _idxSub;
+  bool _sourceReady = false;
   List<File> _tracks = [];
   int _trackIndex = -1;
   bool _isPlaying = false;
@@ -49,6 +57,9 @@ class _CarDashboardScreenState extends State<CarDashboardScreen>
   Duration _duration = Duration.zero;
   Map<String, List<String>> _playlists = {};
   String? _activePlaylistName;
+  bool _showMusicPanel = false;
+  String _musicQuery = "";
+  final TextEditingController _musicSearchCtrl = TextEditingController();
   BluetoothConnection? _obd;
   StreamSubscription<Uint8List>? _obdSub;
   bool _obdOk = false, _connecting = false;
@@ -113,6 +124,11 @@ void initState() {
   _durSub = _audio.durationStream.listen((dur) {
     if (mounted) setState(() => _duration = dur ?? Duration.zero);
   });
+  _idxSub = _audio.currentIndexStream.listen((i) {
+    if (i != null && i != _trackIndex && mounted) {
+      setState(() => _trackIndex = i);
+    }
+  });
   _waveCtrl = AnimationController(
     vsync: this,
     duration: const Duration(seconds: 2),
@@ -132,11 +148,13 @@ void dispose() {
   _audioSub?.cancel();
   _posSub?.cancel();
   _durSub?.cancel();
+  _idxSub?.cancel();
   _obdSub?.cancel();
   _waveCtrl.dispose();
   HardwareKeyboard.instance.removeHandler(_onHardwareKey);
   _lastKeyTimer?.cancel();
   _saverCtrl.dispose();
+  _musicSearchCtrl.dispose();
   _audio.dispose();
   _obd?.close().catchError((_) {});
   super.dispose();
@@ -473,14 +491,42 @@ Future<void> _scanAudioFiles() async {
   final list = out.values.toList()
     ..sort((a, b) => a.path.toLowerCase().compareTo(b.path.toLowerCase()));
   if (mounted) setState(() => _tracks = list);
+  _sourceReady = false;
+  await _buildPlaylistSource();
 }
-  Future<void> _playTrack(int idx) async {
+  String _trackTitle(String path) => path
+      .split('/')
+      .last
+      .replaceAll(RegExp(r'\.(mp3|m4a|wav|flac)$', caseSensitive: false), '');
+Future<void> _buildPlaylistSource() async {
   if (_tracks.isEmpty) return;
-  _trackIndex = idx < 0 ? _tracks.length - 1 : idx % _tracks.length;
+  try {
+    final src = ConcatenatingAudioSource(
+      useLazyPreparation: true,
+      children: [
+        for (final f in _tracks)
+          AudioSource.uri(
+            Uri.file(f.path),
+            tag: MediaItem(id: f.path, title: _trackTitle(f.path)),
+          ),
+      ],
+    );
+    await _audio.setAudioSource(src, preload: false);
+    await _audio.setLoopMode(LoopMode.all);
+    _sourceReady = true;
+  } catch (e) {
+    debugPrint("Liste hatası: $e");
+  }
+}
+Future<void> _playTrack(int idx) async {
+  if (_tracks.isEmpty) return;
+  final n = idx < 0 ? _tracks.length - 1 : idx % _tracks.length;
+  _trackIndex = n;
   if (mounted) setState(() {});
   try {
-    await _audio.setFilePath(_tracks[_trackIndex].path);
-    await _audio.play();
+    if (!_sourceReady) await _buildPlaylistSource();
+    await _audio.seek(Duration.zero, index: n);
+    _audio.play();
   } catch (e) {
     debugPrint("Çalma hatası: $e");
   }
@@ -491,7 +537,9 @@ Future<void> _playTrackByPath(String path) async {
     await _playTrack(idx);
   } else {
     try {
-      await _audio.setFilePath(path);
+      _sourceReady = false;
+      await _audio.setAudioSource(AudioSource.uri(Uri.file(path),
+          tag: MediaItem(id: path, title: _trackTitle(path))));
       await _audio.play();
     } catch (_) {}
   }
@@ -835,17 +883,20 @@ Widget _screensaverView() {
   );
 }
   Widget _obdValueBlock(String label, String value) {
-  return Column(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      Text(label,
-          style: const TextStyle(fontSize: 10, color: Colors.white54)),
-      Text(value,
-          style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.w900,
-              color: _accentColor)),
-    ],
+  return FittedBox(
+    fit: BoxFit.scaleDown,
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(label,
+            style: const TextStyle(fontSize: 14, color: Colors.white54)),
+        Text(value,
+            style: TextStyle(
+                fontSize: 26,
+                fontWeight: FontWeight.w900,
+                color: _accentColor)),
+      ],
+    ),
   );
 }
 Widget _musicBar() {
@@ -857,9 +908,9 @@ Widget _musicBar() {
           .replaceAll(RegExp(r'\.(mp3|m4a|wav|flac)$', caseSensitive: false), '')
       : "Müzik Seçilmedi";
   return GestureDetector(
-    onTap: _showSongsModal,
+    onTap: _toggleMusicPanel,
     child: Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
       decoration: BoxDecoration(
         color: Colors.white10,
         borderRadius: BorderRadius.circular(12),
@@ -868,7 +919,7 @@ Widget _musicBar() {
         mainAxisSize: MainAxisSize.min,
         children: [
           Row(mainAxisSize: MainAxisSize.min, children: [
-            Icon(Icons.music_note, size: 14, color: _accentColor),
+            Icon(Icons.music_note, size: 18, color: _accentColor),
             const SizedBox(width: 6),
             Flexible(
               child: Text(
@@ -876,7 +927,7 @@ Widget _musicBar() {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
-                    fontSize: 12,
+                    fontSize: 16,
                     color: Colors.white,
                     fontWeight: FontWeight.w500),
               ),
@@ -886,8 +937,8 @@ Widget _musicBar() {
             Padding(
               padding: const EdgeInsets.only(top: 3),
               child: SizedBox(
-                width: 120,
-                height: 2,
+                width: 160,
+                height: 3,
                 child: LinearProgressIndicator(
                   value: _position.inMilliseconds / _duration.inMilliseconds,
                   backgroundColor: Colors.white12,
@@ -905,7 +956,9 @@ Widget _musicBar() {
     builder: (context, constraints) {
       final h = constraints.maxHeight;
       final w = constraints.maxWidth;
-      final gaugeFont = (h * 0.19).clamp(48.0, 92.0);
+      final gaugeFont = (h * 0.30).clamp(60.0, 170.0).toDouble();
+      final bs = ((w * 0.97 - 90) / 16.5).clamp(34.0, 56.0).toDouble();
+      final bottomH = bs * 1.7 + 14;
       return Stack(
         children: [
           Positioned.fill(
@@ -934,7 +987,7 @@ Widget _musicBar() {
                         padding: const EdgeInsets.all(8),
                         child: Icon(
                           _obdOk ? Icons.link : Icons.link_off,
-                          size: 18,
+                          size: 20,
                           color: _obdOk
                               ? Colors.greenAccent
                               : (_connecting
@@ -946,7 +999,7 @@ Widget _musicBar() {
                     const SizedBox(width: 6),
                     Text(_clock,
                         style: const TextStyle(
-                            fontSize: 34,
+                            fontSize: 40,
                             fontWeight: FontWeight.w900,
                             color: Colors.white,
                             height: 1.0)),
@@ -954,121 +1007,184 @@ Widget _musicBar() {
                 ),
                 Text(_date,
                     style: TextStyle(
-                        fontSize: 12,
+                        fontSize: 14,
                         fontWeight: FontWeight.bold,
+                        color: _accentColor)),
+                const SizedBox(height: 4),
+                GestureDetector(
+                  onTap: _editCustomText,
+                  child: Text(_customText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: _getCustomTextStyle()),
+                ),
+              ],
+            ),
+          ),
+          Positioned(
+            left: 0,
+            top: 0,
+            bottom: bottomH,
+            width: w * 0.30,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const SizedBox(height: 30),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text("$_speed",
+                      style: _getGaugeNumberStyle(fontSize: gaugeFont)),
+                ),
+                Text("km/h",
+                    style: TextStyle(
+                        fontSize: 26,
+                        fontWeight: FontWeight.bold,
+                        fontStyle: FontStyle.italic,
+                        color: _accentColor)),
+                const SizedBox(height: 12),
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: w * 0.26),
+                  child: _musicBar(),
+                ),
+              ],
+            ),
+          ),
+          Positioned(
+            right: 0,
+            top: 0,
+            bottom: bottomH,
+            width: w * 0.30,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const SizedBox(height: 30),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text((_rpm / 1000).toStringAsFixed(1),
+                      style: _getGaugeNumberStyle(fontSize: gaugeFont)),
+                ),
+                Text("x1000/min",
+                    style: TextStyle(
+                        fontSize: 26,
+                        fontWeight: FontWeight.bold,
+                        fontStyle: FontStyle.italic,
                         color: _accentColor)),
               ],
             ),
           ),
           Positioned(
-  left: 0,
-  top: 0,
-  bottom: 0,
-  width: w * 0.30,
-  child: Column(
-    mainAxisAlignment: MainAxisAlignment.center,
-    children: [
-      const SizedBox(height: 30),
-      Text("$_speed", style: _getGaugeNumberStyle(fontSize: gaugeFont)),
-      Text("km/h",
-          style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.bold,
-              color: _accentColor)),
-      const SizedBox(height: 8),
-      _musicBar(),
-    ],
-  ),
-),
-Positioned(
-  right: 0,
-  top: 0,
-  bottom: 0,
-  width: w * 0.30,
-  child: Column(
-    mainAxisAlignment: MainAxisAlignment.center,
-    children: [
-      const SizedBox(height: 30),
-      Text("${(_rpm / 1000).toStringAsFixed(1)}",
-          style: _getGaugeNumberStyle(fontSize: gaugeFont)),
-      Text("x1000/min",
-          style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.bold,
-              color: _accentColor)),
-      const SizedBox(height: 8),
-      GestureDetector(
-        onTap: _editCustomText,
-        child: Text(_customText,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: _getCustomTextStyle()),
-      ),
-    ],
-  ),
-),
-Positioned(
-  left: w * 0.28,
-  right: w * 0.28,
-  top: 74,
-  bottom: 76,
-  child: Row(
-    children: [
-      Expanded(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _obdValueBlock("Hararet", _obdOk ? "$_temp°C" : "--"),
-            const SizedBox(height: 10),
-            _obdValueBlock("Yük", _obdOk ? "%$_load" : "--"),
-          ],
-        ),
-      ),
-      Expanded(
-        flex: 2,
-        child: GestureDetector(
-          onTap: () {
-            setState(() {
-              const states = ["closed", "door", "door2", "hood", "trunk"];
-              final idx = states.indexOf(_carState);
-              _carState = states[(idx + 1) % states.length];
-            });
-          },
-          onDoubleTap: () {
-            setState(() => _carState = "closed");
-          },
-          child: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 400),
-            child: Image.asset(
-              _carAsset(_carState),
-              key: ValueKey(_carState),
-              fit: BoxFit.contain,
-              errorBuilder: (_, __, ___) => Icon(
-                  Icons.directions_car,
-                  size: 120,
-                  color: _accentColor),
+            left: w * 0.28,
+            right: w * 0.28,
+            top: 100,
+            bottom: bottomH,
+            child: Column(
+              children: [
+                Expanded(
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            _obdValueBlock(
+                                "Hararet", _obdOk ? "$_temp°C" : "--"),
+                            const SizedBox(height: 14),
+                            _obdValueBlock("Yük", _obdOk ? "%$_load" : "--"),
+                          ],
+                        ),
+                      ),
+                      Expanded(
+                        flex: 4,
+                        child: GestureDetector(
+                          onTap: () {
+                            setState(() {
+                              const states = [
+                                "closed",
+                                "door",
+                                "door2",
+                                "hood",
+                                "trunk"
+                              ];
+                              final idx = states.indexOf(_carState);
+                              _carState = states[(idx + 1) % states.length];
+                            });
+                          },
+                          onDoubleTap: () {
+                            setState(() => _carState = "closed");
+                          },
+                          child: AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 400),
+                            child: Image.asset(
+                              _carAsset(_carState),
+                              key: ValueKey(_carState),
+                              fit: BoxFit.contain,
+                              errorBuilder: (_, __, ___) => Icon(
+                                  Icons.directions_car,
+                                  size: 120,
+                                  color: _accentColor),
+                            ),
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            _obdValueBlock(
+                                "Voltaj", _obdOk ? _volt : "-- V"),
+                            const SizedBox(height: 14),
+                            _obdValueBlock(
+                                "STFT",
+                                _obdOk
+                                    ? "${_stft.toStringAsFixed(0)}%"
+                                    : "--"),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    IconButton(
+                      iconSize: bs * 1.1,
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      icon: const Icon(Icons.skip_previous, color: Colors.white),
+                      onPressed: () => _trackIndex < 0
+                          ? _playTrack(0)
+                          : _playTrack(_trackIndex - 1),
+                    ),
+                    IconButton(
+                      iconSize: bs * 1.4,
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      icon: Icon(
+                          _isPlaying
+                              ? Icons.pause_circle_filled
+                              : Icons.play_circle_filled,
+                          color: _accentColor),
+                      onPressed: () => _isPlaying
+                          ? _audio.pause()
+                          : (_trackIndex < 0 ? _playTrack(0) : _audio.play()),
+                    ),
+                    IconButton(
+                      iconSize: bs * 1.1,
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      icon: const Icon(Icons.skip_next, color: Colors.white),
+                      onPressed: () => _trackIndex < 0
+                          ? _playTrack(0)
+                          : _playTrack(_trackIndex + 1),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 2),
+              ],
             ),
           ),
-        ),
-      ),
-      Expanded(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            _obdValueBlock("Voltaj", _obdOk ? _volt : "-- V"),
-            const SizedBox(height: 10),
-            _obdValueBlock(
-                "STFT",
-                _obdOk ? "${_stft.toStringAsFixed(0)}%" : "--"),
-          ],
-        ),
-      ),
-    ],
-  ),
-),
-                    Positioned(
+          Positioned(
             left: 0,
             right: 0,
             bottom: 0,
@@ -1077,6 +1193,10 @@ Positioned(
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                 children: [
+                  Expanded(
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      children: [
                   _bottomIcon(
                     child: GestureDetector(
                       onTap: () {
@@ -1097,48 +1217,68 @@ Positioned(
                             child: child,
                           );
                         },
-                        child: const CircleAvatar(
-                          radius: 34,
+                        child: CircleAvatar(
+                          radius: bs * 0.85,
                           backgroundColor: Colors.black,
-                          backgroundImage: AssetImage('assets/tr_flag.png'),
+                          backgroundImage:
+                              const AssetImage('assets/tr_flag.png'),
                         ),
                       ),
                     ),
                   ),
                   _bottomIcon(
+                    size: bs,
                     icon: Icons.navigation,
                     color: _accentColor,
                     onTap: () => InstalledApps.startApp(
                         "com.google.android.apps.maps"),
                   ),
                   _bottomIcon(
-                    icon: _isPlaying ? Icons.pause : Icons.play_arrow,
-                    color: Colors.white,
-                    onTap: () => _isPlaying
-                        ? _audio.pause()
-                        : (_trackIndex < 0 ? _playTrack(0) : _audio.play()),
-                  ),
-                  _bottomIcon(
+                    size: bs,
                     icon: Icons.queue_music,
-                    color: Colors.white,
-                    onTap: _showSongsModal,
+                    color: _showMusicPanel ? _accentColor : Colors.white,
+                    onTap: _toggleMusicPanel,
                   ),
                   _bottomIcon(
+                    size: bs,
                     icon: Icons.bluetooth_searching,
                     color: _obdOk ? Colors.greenAccent : Colors.redAccent,
                     onTap: _showObdBtModal,
                   ),
                   _bottomIcon(
+                    size: bs,
                     icon: Icons.bluetooth_audio,
                     color: Colors.lightBlueAccent,
                     onTap: _openBtAudio,
                   ),
+                      ],
+                    ),
+                  ),
+                  ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF1F3A3E),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 22, vertical: 10),
+                      minimumSize: Size(0, bs + 8),
+                      textStyle: TextStyle(
+                          fontSize: bs * 0.45, fontWeight: FontWeight.bold),
+                    ),
+                    onPressed: _showAppsModal,
+                    child: const Text("MENÜ"),
+                  ),
+                  Expanded(
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      children: [
                   _bottomIcon(
+                    size: bs,
                     icon: Icons.build_circle,
                     color: _dtcs.isEmpty ? Colors.white54 : Colors.redAccent,
                     onTap: _showDtcModal,
                   ),
                   _bottomIcon(
+                    size: bs,
                     icon: Icons.analytics,
                     color: _showObdPanel ? _accentColor : Colors.white70,
                     onTap: () {
@@ -1146,22 +1286,10 @@ Positioned(
                     },
                   ),
                   _bottomIcon(
+                    size: bs,
                     icon: Icons.format_paint,
                     color: _accentColor,
                     onTap: _showColorWheelDialog,
-                  ),
-                  ElevatedButton(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF1F3A3E),
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 20, vertical: 10),
-                      minimumSize: const Size(0, 44),
-                      textStyle: const TextStyle(
-                          fontSize: 16, fontWeight: FontWeight.bold),
-                    ),
-                    onPressed: _showAppsModal,
-                    child: const Text("MENÜ"),
                   ),
                   _bottomIcon(
                     child: GestureDetector(
@@ -1190,7 +1318,7 @@ Positioned(
                           );
                         },
                         child: CircleAvatar(
-                          radius: 34,
+                          radius: bs * 0.85,
                           backgroundColor: Colors.black,
                           backgroundImage:
                               AssetImage(_teams[_teamIdx]['asset']),
@@ -1198,25 +1326,226 @@ Positioned(
                       ),
                     ),
                   ),
+                      ],
+                    ),
+                  ),
                 ],
               ),
             ),
           ),
+          if (_showObdPanel)
+            Positioned(
+              left: 20,
+              right: 20,
+              top: 100,
+              bottom: bottomH + 6,
+              child: GestureDetector(
+                onTap: () => setState(() => _showObdPanel = false),
+                child: Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.92),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                        color: _accentColor.withValues(alpha: 0.5),
+                        width: 1.5),
+                  ),
+                  child: Column(
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(Icons.analytics,
+                                  color: _accentColor, size: 22),
+                              const SizedBox(width: 8),
+                              Text("OBD Verileri",
+                                  style: TextStyle(
+                                      color: _accentColor,
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.bold)),
+                            ],
+                          ),
+                          GestureDetector(
+                            onTap: () =>
+                                setState(() => _showObdPanel = false),
+                            child: const Padding(
+                              padding: EdgeInsets.all(6),
+                              child: Icon(Icons.close,
+                                  color: Colors.white70, size: 26),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const Divider(color: Colors.white24, height: 12),
+                      Expanded(
+                        child: SingleChildScrollView(
+                          child: Wrap(
+                            spacing: 16,
+                            runSpacing: 10,
+                            children: [
+                              _obdDataItem("Motor Yükü", "%$_load"),
+                              _obdDataItem("Soğutma", "$_temp°C"),
+                              _obdDataItem(
+                                  "STFT", "${_stft.toStringAsFixed(1)}%"),
+                              _obdDataItem(
+                                  "LTFT", "${_ltft.toStringAsFixed(1)}%"),
+                              _obdDataItem("Emme Manifold", "$_manifold kPa"),
+                              _obdDataItem("Motor Devri", "$_rpm rpm"),
+                              _obdDataItem("Araç Hızı", "$_speed km/h"),
+                              _obdDataItem("Ateşleme Avansı",
+                                  "${_timingAdvance.toStringAsFixed(1)}°"),
+                              _obdDataItem("Emme Hava", "$_intakeTemp°C"),
+                              _obdDataItem(
+                                  "MAF", "${_maf.toStringAsFixed(1)} g/s"),
+                              _obdDataItem("Gaz Kelebeği", "%$_throttle"),
+                              _obdDataItem("Yakıt Seviyesi", "%$_fuelLevel"),
+                              _obdDataItem("Kontrol Voltajı", _volt),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          if (_showMusicPanel)
+            Positioned(
+              right: 10,
+              top: 100,
+              bottom: bottomH + 6,
+              width: w * 0.32,
+              child: _musicPanel(),
+            ),
         ],
       );
     },
   );
   }
+  void _toggleMusicPanel() {
+  FocusManager.instance.primaryFocus?.unfocus();
+  setState(() => _showMusicPanel = !_showMusicPanel);
+}
+Widget _musicPanel() {
+  final q = _musicQuery.trim().toLowerCase();
+  final idxs = <int>[];
+  for (int i = 0; i < _tracks.length; i++) {
+    final n = _tracks[i].path.split('/').last.toLowerCase();
+    if (q.isEmpty || n.contains(q)) idxs.add(i);
+  }
+  return Container(
+    padding: const EdgeInsets.all(10),
+    decoration: BoxDecoration(
+      color: Colors.black.withValues(alpha: 0.94),
+      borderRadius: BorderRadius.circular(14),
+      border:
+          Border.all(color: _accentColor.withValues(alpha: 0.6), width: 1.5),
+    ),
+    child: Column(
+      children: [
+        Row(
+          children: [
+            Icon(Icons.library_music, color: _accentColor, size: 22),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text("Müzikler (${idxs.length})",
+                  style: TextStyle(
+                      color: _accentColor,
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold)),
+            ),
+            GestureDetector(
+              onTap: _showSongsModal,
+              child: const Padding(
+                padding: EdgeInsets.all(6),
+                child: Icon(Icons.playlist_add, color: Colors.white70, size: 28),
+              ),
+            ),
+            GestureDetector(
+              onTap: _toggleMusicPanel,
+              child: const Padding(
+                padding: EdgeInsets.all(6),
+                child: Icon(Icons.close, color: Colors.white70, size: 28),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        TextField(
+          controller: _musicSearchCtrl,
+          style: const TextStyle(color: Colors.white, fontSize: 18),
+          decoration: InputDecoration(
+            isDense: true,
+            hintText: "Şarkı ara...",
+            hintStyle: const TextStyle(color: Colors.white38),
+            prefixIcon: Icon(Icons.search, color: _accentColor),
+            suffixIcon: _musicQuery.isEmpty
+                ? null
+                : IconButton(
+                    icon: const Icon(Icons.clear, color: Colors.white54),
+                    onPressed: () {
+                      _musicSearchCtrl.clear();
+                      setState(() => _musicQuery = "");
+                    }),
+            filled: true,
+            fillColor: Colors.white10,
+            border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+                borderSide: BorderSide.none),
+          ),
+          onChanged: (v) => setState(() => _musicQuery = v),
+        ),
+        const SizedBox(height: 6),
+        Expanded(
+          child: idxs.isEmpty
+              ? const Center(
+                  child: Text("Şarkı bulunamadı",
+                      style: TextStyle(color: Colors.white54)))
+              : ListView.builder(
+                  itemCount: idxs.length,
+                  itemBuilder: (_, k) {
+                    final i = idxs[k];
+                    final name = _tracks[i].path.split('/').last.replaceAll(
+                        RegExp(r'\.(mp3|m4a|wav|flac)$', caseSensitive: false),
+                        '');
+                    final cur = i == _trackIndex;
+                    return ListTile(
+                      dense: true,
+                      title: Text(name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 17,
+                              color: cur ? _accentColor : Colors.white)),
+                      trailing: cur
+                          ? Icon(Icons.volume_up, color: _accentColor)
+                          : null,
+                      onTap: () {
+                        FocusManager.instance.primaryFocus?.unfocus();
+                        _playTrack(i);
+                      },
+                    );
+                  },
+                ),
+        ),
+      ],
+    ),
+  );
+}
   Widget _bottomIcon({
   IconData? icon,
   Color? color,
   VoidCallback? onTap,
   Widget? child,
+  double size = 30,
 }) {
   if (child != null) return child;
   return IconButton(
     visualDensity: VisualDensity.comfortable,
-    iconSize: 30,
+    iconSize: size,
+    padding: const EdgeInsets.all(6),
     icon: Icon(icon, color: color ?? Colors.white),
     onPressed: onTap,
   );
@@ -1228,10 +1557,10 @@ Widget _obdDataItem(String label, String value) {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(label,
-            style: const TextStyle(fontSize: 10, color: Colors.white54)),
+            style: const TextStyle(fontSize: 13, color: Colors.white54)),
         Text(value,
             style: TextStyle(
-                fontSize: 15,
+                fontSize: 20,
                 fontWeight: FontWeight.bold,
                 color: _accentColor)),
       ],
@@ -1893,6 +2222,7 @@ Widget build(BuildContext context) {
       autofocus: true,
       child: Scaffold(
         backgroundColor: Colors.black,
+        resizeToAvoidBottomInset: false,
         body: SafeArea(
           child: _screensaverAsset != null
               ? _screensaverView()
